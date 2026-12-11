@@ -121,14 +121,14 @@ test('Stale bank set is refused; setting same or zero balance is auditable',asyn
  assert.equal(r.status,409);assert.equal((await s()).bank.balanceCents,1234567);
  r=await call('/api/v2/bank',{id:id(26),actor:'Treasurer RP',action:'set',amount:0,expectedBalanceCents:1234567,reason:'Balance is now zero',notes:''});
  assert.equal(r.status,200,JSON.stringify(r.body));assert.equal((await s()).bank.balanceCents,0);
- r=await call('/api/v2/bank',{id:id(27),actor:'Treasurer RP',action:'set',amount:0,expectedBalanceCents:0,reason:'Verified empty safe',notes:''});
+ r=await call('/api/v2/bank',{id:id(25),actor:'Treasurer RP',action:'set',amount:0,expectedBalanceCents:0,reason:'Verified empty safe',notes:''});
  assert.equal(r.status,200,JSON.stringify(r.body));
  assert.equal((await s()).bank.balanceCents,0);assert.equal((await s()).events.filter(x=>x.kind==='bank'&&x.action==='set').length,3);
 });
 test('New website labels Buy Molly, hides stock out and displays Coke Run',()=>{
  const html=readFileSync(new URL('../site/index.html',import.meta.url),'utf8');
  const app=readFileSync(new URL('../site/app.js',import.meta.url),'utf8');
- assert.match(html,/Buy Molly \\$100/);assert.match(html,/Coke Run/);
+ assert.match(html,/Buy Molly \$100/);assert.match(html,/Coke Run/);
  assert.doesNotMatch(html,/data-view="withdrawal"/);
  assert.match(app,/function cokeRunPage/);assert.match(app,/function submitCokeRun/);
  assert.match(app,/name="mb-status" value="paid"/);
