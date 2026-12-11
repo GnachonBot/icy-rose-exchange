@@ -47,6 +47,28 @@ APP.innerHTML=`<section class="hero"><div class="hero-copy"><div class="hero-ove
 <div class="section-key">QUICK OPERATIONS</div><div class="quick-grid">
 ${[['meth','◧','Meth production','12 bags / batch • $388 materials • $100 work pay'],['molly','◇','Molly production','10 pills / batch • $100 combined work pay'],['supplies','▤','Purchase receipts','Record materials bought and claim from joint bank'],['mollybuy','◉','Buy Molly','Members buy at $100 per pill; stock decreases'],['dcollect','◷','Collect D','Notify Discord now and after five hours'],['bank','＄','Joint bank','See balance, transactions and outstanding payments'],['stock','◫','Shared stock','Finished goods, ingredients and stock corrections']].map(([v,i,t,d])=>`<button type="button" class="card quick-card" data-go="${v}"><span class="quick-symbol">${i}</span><span class="quick-title">${t}</span><p>${d}</p><span class="quick-link">OPEN SECTION →</span></button>`).join('')}
 </div><div class="grid-two" style="margin-top:20px"><section class="card card-pad"><h3 class="panel-title">Latest records</h3><div class="report-list">${events.length?events.slice(0,6).map(topEvent).join(''):'<div class="empty">No ledger reports yet.</div>'}</div><button type="button" class="button button-quiet" data-go="activity">Full report log →</button></section><section class="card card-pad"><h3 class="panel-title">Treasury snapshot</h3><div class="summary-line"><span>Money in</span><strong>${cash(b.inCents)}</strong></div><div class="summary-line"><span>Money out</span><strong>${cash(b.outCents)}</strong></div><div class="summary-line"><span>Still owed by the family</span><strong>${cash(b.owedCents)}</strong></div><div class="summary-line"><span>Still owed to the family</span><strong>${cash(b.receivableCents)}</strong></div><div class="sep"></div>${note('Roleplay records only.','Money is not transferred automatically. A member records a real in-game bank payment separately.')}${identity()}</section></div>`;}
+function cokeRunPage(){
+  APP.innerHTML=page('Coke Run','Record a completed Coke run and the Coke collected. Each run earns $500 in RP pay.','OPERATIONS / COKE RUN')+offline()+`
+<div class="form-layout"><section class="card card-pad"><h2 class="panel-title">Completed Coke run</h2>
+<p class="panel-desc">Log how much Coke the run brought in. No ingredient calculation is needed for a run.</p>
+<div class="form-grid">${field('coke-run-qty','Coke collected (quantity)','1','number','min="1" max="1000000" step="1"')}${field('coke-run-label','Run label (optional)','','text','maxlength="65"')}</div>
+<div class="form-group" style="margin-top:18px">${field('coke-run-notes','Notes (optional)','','text','maxlength="400"')}</div>
+${note('Powdered Milk is tracked separately.','Powdered Milk remains available on Stock Inventory and Buy Ingredients. Recording a Coke run does not automatically consume it or the collected Brick. Log material stock changes separately if needed.')}
+</section><aside class="card summary-card"><div class="summary-header"><span>COKE RUN REPORT</span><strong>One run • $500 pay</strong></div>
+<div class="summary-content"><div class="summary-line"><span>Coke added to stock</span><strong id="coke-run-preview">1</strong></div>
+<div class="summary-total"><span>CREW PAYMENT OWED</span><strong>$500.00</strong></div>
+<p class="summary-note">Payment stays owed until confirmed on Pay / Confirm. No money is deducted from the bank until then.</p>
+<div class="submit-area"><button type="button" class="button full" id="coke-run-submit">◆ Record Coke Run to Discord</button>${identity()}</div></div></aside></div>`;
+  $('coke-run-qty').addEventListener('input',()=>{$('coke-run-preview').textContent=fmt($('coke-run-qty').value)});
+  $('coke-run-submit').addEventListener('click',submitCokeRun);
+}
+async function submitCokeRun(){
+  const made=Number($('coke-run-qty').value);
+  if(!Number.isInteger(made)||made<1||made>1000000){notify('Enter a valid whole number of Coke units.','error');return;}
+  if(!actor())return;
+  if(!confirm(`Record Coke Run: ${fmt(made)} Coke added to stock?\n\n$500 crew payment will be marked owed.\nNo Powdered Milk or Brick will be deducted automatically.`))return;
+  await send('production',{product:'coke',batches:1,made,ingredients:[],batchLabel:$('coke-run-label').value.trim(),notes:$('coke-run-notes').value.trim()},'production-coke');
+}
 function recipesInputRows(product,batches){let rows=CFG.recipes[product].ingredients;return rows.map(x=>`<tr data-sku="${esc(x.sku)}"><td><strong class="ingredient-label">${esc(x.name)}</strong></td><td><input class="form-input p-qty" type="number" min="0" max="1000000" step="0.001" data-base="${x.qty}" value="${x.qty*batches}" aria-label="${esc(x.name)} quantity used"></td><td><input class="form-input p-cost" type="number" min="0" max="1000000000" step="0.01" value="${x.cost??0}" placeholder="0" aria-label="${esc(x.name)} unit cost"></td><td class="line-total">—</td></tr>`).join('');}
 function production(product){const r=CFG.recipes[product],wage=Number(r.wage||0);APP.innerHTML=page(r.title+' production',r.description+' — log a completed batch so shared stock updates.','BATCH PRODUCTION / '+r.title.toUpperCase())+offline()+`
 <div class="form-layout"><section class="card card-pad"><h2 class="panel-title">Batch ingredients</h2><p class="panel-desc">Quantities and values calculate automatically. Change them to match the actual in-game batch; unknown prices default to $0 and can be edited later.</p>
