@@ -19,13 +19,13 @@ const who='Crew RP';
 const ingred=(sku,name,quantity,unitCost)=>({sku,name,quantity,unitCost});
 const meth=[ingred('ing:preservative','Preservative',3,40),ingred('ing:bulk_gelatin','Bulk Gelatin',3,36),ingred('ing:caffeine_pills','Caffeine Pills',5,20),ingred('ing:baggie','Baggie',1,30),ingred('ing:vacuum_seal','Vacuum Seal',1,30)];
 const s=async()=>{const r=await call('/api/v2/state');assert.equal(r.status,200,JSON.stringify(r.body));return r.body};
-test('v2 health and shared empty ledger',async()=>{let r=await s();assert.equal(r.version,3);assert.equal(r.bank.balanceCents,0);assert.equal(r.stock['product:meth']||0,0);});
+test('v2 health and shared empty ledger',async()=>{let r=await s();assert.equal(r.version,4);assert.equal(r.bank.balanceCents,0);assert.equal(r.stock['product:meth']||0,0);});
 test('out-of-origin requests rejected',async()=>{assert.equal((await call('/api/v2/state',null,'https://wrong.example')).status,403);});
 test('ingredient purchase receipt adds stock but pending cost does not debit bank',async()=>{let r=await call('/api/v2/supplies',{id:id(0),actor:who,items:meth,paymentStatus:'pending',vendor:'Test Vendor',notes:''});assert.equal(r.status,200,JSON.stringify(r.body));assert.equal(r.body.discordPosted,true);let x=await s();assert.equal(x.bank.owedCents,38800);assert.equal(x.bank.balanceCents,0);assert.equal(x.stock['ing:preservative'],3);assert.equal(x.events[0].amountCents,38800);assert.match(posted.at(-1).embeds[0].title,/SUPPLIES PURCHASE/);});
 test('pay receipt once: bank falls by $388, duplicate ID changes nothing',async()=>{const payload={id:id(7,'PC'),actor:'Treasury RP',reportId:id(0),paymentStatus:'paid',notes:'Reimbursed'};let r=await call('/api/v2/payment',payload);assert.equal(r.status,200,JSON.stringify(r.body));let x=await s();assert.equal(x.bank.balanceCents,-38800);assert.equal(x.bank.owedCents,0);const n=posted.length;r=await call('/api/v2/payment',payload);assert.equal(r.body.alreadyProcessed,true);assert.equal((await s()).bank.balanceCents,-38800);assert.equal(posted.length,n);});
 test('Meth batch consumes supplies, makes 12 bags, owes one $100 work payment',async()=>{const r=await call('/api/v2/production',{id:id(1),actor:who,product:'meth',batches:1,made:12,ingredients:meth,batchLabel:'Batch one',notes:''});assert.equal(r.status,200,JSON.stringify(r.body));const x=await s();assert.equal(x.stock['product:meth'],12);assert.equal(x.stock['ing:preservative'],0);assert.equal(x.bank.balanceCents,-38800);assert.equal(x.bank.owedCents,10000);assert.match(posted.at(-1).embeds[0].description,/Work payment owed/);});
 test('Meth wages payment decreases bank only on confirmation',async()=>{const r=await call('/api/v2/payment',{id:id(8,'PC'),actor:who,reportId:id(1),paymentStatus:'paid',notes:''});assert.equal(r.status,200);const x=await s();assert.equal(x.bank.balanceCents,-48800);assert.equal(x.bank.owedCents,0);});
-test('Coke production and Molly production can consume Coke and one Meth bag',async()=>{let r=await call('/api/v2/production',{id:id(2),actor:who,product:'coke',batches:1,made:2,ingredients:[ingred('ing:powdered_milk','Powdered Milk',1,15),ingred('ing:brick','Brick',1,0)],notes:'',batchLabel:''});assert.equal(r.status,200,JSON.stringify(r.body));r=await call('/api/v2/production',{id:id(3),actor:who,product:'molly',batches:1,made:10,ingredients:[ingred('product:meth','Meth Bag',1,32.33),ingred('ing:pill_bottle','Pill Bottle',1,8),ingred('product:coke','Coke',1,0)],notes:'',batchLabel:''});assert.equal(r.status,200,JSON.stringify(r.body));const x=await s();assert.equal(x.stock['product:meth'],11);assert.equal(x.stock['product:coke'],1);assert.equal(x.stock['product:molly'],10);assert.equal(x.bank.owedCents,60000);});
+test('Coke Run creates finished Coke without consuming powdered milk; Molly uses Coke and Meth',async()=>{let r=await call('/api/v2/production',{id:id(2),actor:who,product:'coke',batches:1,made:2,ingredients:[],notes:'',batchLabel:''});assert.equal(r.status,200,JSON.stringify(r.body));r=await call('/api/v2/production',{id:id(3),actor:who,product:'molly',batches:1,made:10,ingredients:[ingred('product:meth','Meth Bag',1,32.33),ingred('ing:pill_bottle','Pill Bottle',1,8),ingred('product:coke','Coke',1,0)],notes:'',batchLabel:''});assert.equal(r.status,200,JSON.stringify(r.body));const x=await s();assert.equal(x.stock['product:meth'],11);assert.equal(x.stock['product:coke'],1);assert.equal(x.stock['product:molly'],10);assert.equal(x.bank.owedCents,60000);});
 test('Molly sale 4 x $100 paid credits bank and deducts four pills',async()=>{const r=await call('/api/v2/molly-buy',{id:id(4),actor:who,quantity:4,source:'Buying Member',paymentStatus:'paid',notes:''});assert.equal(r.status,200,JSON.stringify(r.body));const x=await s();assert.equal(x.bank.balanceCents,-8800);assert.equal(x.stock['product:molly'],6);assert.equal(x.bank.owedCents,60000);assert.match(posted.at(-1).embeds[0].title,/MOLLY SOLD TO MEMBER/);});
 test('Molly withdrawn to sell unpaid and paid later: bank only grows on payment',async()=>{let r=await call('/api/v2/withdrawal',{id:id(5),actor:who,product:'molly',quantity:3,action:'sell',unitPrice:150,paymentStatus:'pending',recipient:'Tester',notes:''});assert.equal(r.status,200,JSON.stringify(r.body));let x=await s();assert.equal(x.stock['product:molly'],3);assert.equal(x.bank.receivableCents,45000);assert.equal(x.bank.balanceCents,-8800);r=await call('/api/v2/payment',{id:id(9,'PC'),actor:who,reportId:id(5),paymentStatus:'paid',notes:''});assert.equal(r.status,200,JSON.stringify(r.body));x=await s();assert.equal(x.bank.receivableCents,0);assert.equal(x.bank.balanceCents,36200);});
 test('reverse a paid sale confirmation does reverse exactly once',async()=>{const r=await call('/api/v2/payment',{id:id(10,'PC'),actor:who,reportId:id(5),paymentStatus:'unpaid',notes:'Correction'});assert.equal(r.status,200);const x=await s();assert.equal(x.bank.balanceCents,-8800);assert.equal(x.bank.receivableCents,45000);});
@@ -36,7 +36,7 @@ test('reject a Molly batch with output not equal to 10 per batch',async()=>{cons
 test('Powdered Milk is $15 and Coke run owes exactly $500',async()=>{
   const x=await s();
   const coke=x.events.find(e=>e.id===id(2));
-  assert.equal(coke.amountCents,50000);assert.equal(coke.details.totalCents,1500);
+  assert.equal(coke.amountCents,50000);assert.equal(coke.details.totalCents,0);
   assert.equal(x.bank.owedCents,60000);
 });
 test('Old Molly buy-in form rejected to protect the bank',async()=>{
@@ -82,15 +82,56 @@ test('Collecting D again resets the countdown without stale reminder',async()=>{
   assert.equal(posted.length,n);
 });
 
-test('A Coke run with two batches still owes a flat $500, not $1,000',async()=>{
-  const r=await call('/api/v2/production',{
-    id:id(20),actor:'Coke Runner',product:'coke',batches:2,made:4,
-    ingredients:[ingred('ing:powdered_milk','Powdered Milk',2,15),ingred('ing:brick','Collected Brick',2,0)],
-    batchLabel:'Two Coke batches in one run',notes:''
-  });
-  assert.equal(r.status,200,JSON.stringify(r.body));
-  const x=await s();const event=x.events.find(e=>e.id===id(20));
-  assert.equal(event.amountCents,50000);
-  assert.equal(event.details.totalCents,3000);
-  assert.equal(event.paymentStatus,'pending');
+
+test('Reject stale Coke production forms with ingredient rows',async()=>{
+ const r=await call('/api/v2/production',{id:id(20),actor:'Coke Runner',product:'coke',batches:1,made:4,ingredients:[ingred('ing:powdered_milk','Powdered Milk',2,15),ingred('ing:brick','Brick',2,0)],batchLabel:'Old form',notes:''});
+ assert.equal(r.status,422);assert.match(r.body.error,/Refresh/);
+});
+test('Reject multiple Coke runs in a single report: flat wage is $500 for one run',async()=>{
+ const r=await call('/api/v2/production',{id:id(21),actor:'Coke Runner',product:'coke',batches:2,made:4,ingredients:[],batchLabel:'Two runs',notes:''});
+ assert.equal(r.status,422);assert.match(r.body.error,/One Coke run/);
+});
+test('Powdered Milk stays stocked after Coke Run while new Coke stock and $500 wages are recorded',async()=>{
+ let r=await call('/api/v2/supplies',{id:id(22),actor:who,items:[ingred('ing:powdered_milk','Powdered Milk',10,15)],paymentStatus:'pending',vendor:'Supplies',notes:''});
+ assert.equal(r.status,200,JSON.stringify(r.body));
+ let x=await s();const milk=x.stock['ing:powdered_milk'];const coke=x.stock['product:coke'];const beforeOwed=x.bank.owedCents;
+ r=await call('/api/v2/production',{id:id(23),actor:who,product:'coke',batches:1,made:3,ingredients:[],batchLabel:'One Coke Run',notes:''});
+ assert.equal(r.status,200,JSON.stringify(r.body));x=await s();
+ assert.equal(x.stock['ing:powdered_milk'],milk);assert.equal(x.stock['product:coke'],coke+3);
+ assert.equal(x.bank.owedCents,beforeOwed+50000);
+ assert.match(posted.at(-1).embeds[0].title,/COKE RUN COMPLETED/);
+});
+test('Set exact bank balance logs difference, Discord receipt and preserves past events',async()=>{
+ const x=await s();const before=x.bank.balanceCents;const target=1234567;
+ const eventCount=x.events.length;
+ const payload={id:id(24),actor:'Treasurer RP',action:'set',amount:12345.67,expectedBalanceCents:before,reason:'Counted actual in-game cash',notes:'Audit correction'};
+ let r=await call('/api/v2/bank',payload);assert.equal(r.status,200,JSON.stringify(r.body));
+ let y=await s();assert.equal(y.bank.balanceCents,target);
+ assert.equal(r.body.bankDeltaCents,target-before);
+ assert.equal(y.events.filter(e=>e.kind==='bank'&&e.action==='set').length,1);
+ assert.equal(y.events.length,eventCount+1);
+ assert.equal(y.events.find(e=>e.id===id(24)).details.previousBalanceCents,before);
+ assert.match(posted.at(-1).embeds[0].title,/EXACT BALANCE SET/);
+ const n=posted.length;
+ r=await call('/api/v2/bank',payload);assert.equal(r.status,200);assert.equal(r.body.alreadyProcessed,true);
+ assert.equal((await s()).bank.balanceCents,target);assert.equal(posted.length,n);
+});
+test('Stale bank set is refused; setting same or zero balance is auditable',async()=>{
+ let r=await call('/api/v2/bank',{id:id(25),actor:'Treasurer RP',action:'set',amount:42,expectedBalanceCents:0,reason:'Old page',notes:''});
+ assert.equal(r.status,409);assert.equal((await s()).bank.balanceCents,1234567);
+ r=await call('/api/v2/bank',{id:id(26),actor:'Treasurer RP',action:'set',amount:0,expectedBalanceCents:1234567,reason:'Balance is now zero',notes:''});
+ assert.equal(r.status,200,JSON.stringify(r.body));assert.equal((await s()).bank.balanceCents,0);
+ r=await call('/api/v2/bank',{id:id(27),actor:'Treasurer RP',action:'set',amount:0,expectedBalanceCents:0,reason:'Verified empty safe',notes:''});
+ assert.equal(r.status,200,JSON.stringify(r.body));
+ assert.equal((await s()).bank.balanceCents,0);assert.equal((await s()).events.filter(x=>x.kind==='bank'&&x.action==='set').length,3);
+});
+test('New website labels Buy Molly, hides stock out and displays Coke Run',()=>{
+ const html=readFileSync(new URL('../site/index.html',import.meta.url),'utf8');
+ const app=readFileSync(new URL('../site/app.js',import.meta.url),'utf8');
+ assert.match(html,/Buy Molly \\$100/);assert.match(html,/Coke Run/);
+ assert.doesNotMatch(html,/data-view="withdrawal"/);
+ assert.match(app,/function cokeRunPage/);assert.match(app,/function submitCokeRun/);
+ assert.match(app,/name="mb-status" value="paid"/);
+ assert.match(app,/name="mb-status" value="unpaid"/);
+ assert.doesNotMatch(app,/name="mb-status" value="pending"/);
 });
