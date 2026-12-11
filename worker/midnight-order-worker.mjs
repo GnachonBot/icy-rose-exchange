@@ -290,6 +290,31 @@ async function mo2Withdrawal(env,body,origin){
 }
 async function mo2Bank(env,body,origin){
   const action=body.action;
+  if(action==='set'){
+    // Set a recorded amount via an auditable delta, not by deleting old ledger history.
+    const total=mo2Cents(body.amount,'New bank balance');
+    const expected=body.expectedBalanceCents;
+    assert(Number.isSafeInteger(expected),'Refresh the bank page before setting its balance',409);
+    const d={id:mo2NewId(body.id),kind:'bank',actor:name(body.actor),product:'',action:'set',amountCents:total,bankDelta:0,status:'paid',reason:mo2Text(body.reason,180,'Reason',true),notes:mo2Text(body.notes,400,'Notes')};
+    const old=await mo2Existing(env,d.id);if(old)return mo2Duplicate(old,d.id,origin);
+    const current=await env.DB.prepare('SELECT COALESCE(SUM(bank_delta_cents),0) AS balance FROM mo_events').first();
+    const previous=Number(current?.balance)||0;
+    assert(previous===expected,'The bank balance changed. Refresh and try again.',409);
+    d.previousBalanceCents=previous;d.targetBalanceCents=total;d.bankDelta=total-previous;
+    // Atomic conditional INSERT protects against adjustments based on stale browser values.
+    const sql=MO2_EVENT_INSERT.replace('VALUES(?,?,?,?,?,?,?,?,?,?,?)','SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE ?=(SELECT COALESCE(SUM(bank_delta_cents),0) FROM mo_events)');
+    try{
+      const result=await env.DB.prepare(sql).bind(d.id,d.kind,d.product,d.actor,d.action,0,d.amountCents,d.bankDelta,d.status,null,JSON.stringify(d),expected).run();
+      assert(result.meta?.changes===1,'The bank balance changed. Refresh and try again.',409);
+    }catch(error){
+      const duplicate=await mo2Existing(env,d.id);if(duplicate)return mo2Duplicate(duplicate,d.id,origin);
+      throw error;
+    }
+    const embed=mo2Receipt('JOINT BANK • EXACT BALANCE SET',d,mo2Signed(d.bankDelta),'',`**Old balance:** ${mo2Money(previous)}\n**New balance:** ${mo2Money(total)}\n**Adjustment:** ${mo2Signed(d.bankDelta)}\n**Reason:** ${md(d.reason)}\nAll previous transactions are preserved.`);
+    const sent=await postDiscord(env,embed);
+    await env.DB.prepare('UPDATE mo_events SET discord_status=? WHERE id=?').bind(sent?'posted':'failed',d.id).run();
+    return json({ok:true,recorded:true,reportId:d.id,discordPosted:sent,bankDeltaCents:d.bankDelta},200,origin);
+  }
   assert(action==='deposit'||action==='withdraw','Choose a bank deposit or withdrawal');
   const total=mo2Cents(body.amount,'Bank amount');assert(total>0,'Enter a positive amount');
   const d={id:mo2NewId(body.id),kind:'bank',actor:name(body.actor),product:'',action,amountCents:total,bankDelta:action==='deposit'?total:-total,status:'paid',reason:mo2Text(body.reason,180,'Reason',true),notes:mo2Text(body.notes,400,'Notes')};
