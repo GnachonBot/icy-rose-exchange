@@ -246,6 +246,7 @@ async function mo2Production(env,body,origin){
   if(MO2_FIXED_YIELD[p])assert(made===batches*MO2_FIXED_YIELD[p],`Each ${MO2_PRODUCTS[p]} batch produces ${MO2_FIXED_YIELD[p]} items`);
   // Coke runs log finished Coke and pay $500; Powdered Milk and Brick remain separately tracked stock.
   const cokeRun=p==='coke';
+  if(cokeRun)assert(batches===1,'One Coke run per report. Enter the total Coke received.');
   if(cokeRun)assert(Array.isArray(body.ingredients)&&body.ingredients.length===0,'Coke runs no longer use ingredient rows. Refresh the site.');
   const {items,total}=cokeRun?{items:[],total:0}:mo2Rows(body.ingredients,MO2_RECIPES[p]);
   if(!cokeRun)assert(items.length===MO2_RECIPES[p].length,'The complete recipe is required');
@@ -369,7 +370,7 @@ async function mo2State(env,origin){
   const collections=(dRows.results||[]).map(x=>({id:x.id,actor:x.actor,collectedAt:x.collected_at,dueAt:x.due_at,remindedAt:x.reminded_at,discordPosted:x.discord_status==='posted'}));
   for(const x of collections)entries.push({id:x.id,kind:'d_collection',product:'',actor:x.actor,action:'collected',quantity:0,amountCents:0,bankDeltaCents:0,paymentStatus:'na',relatedId:null,details:{dueAt:x.dueAt,remindedAt:x.remindedAt},discordPosted:x.discordPosted,createdAt:x.collectedAt});
   entries.sort((a,b)=>String(b.createdAt).localeCompare(String(a.createdAt))||String(b.id).localeCompare(String(a.id)));
-  return json({ok:true,version:3,dCollection:collections[0]||null,dCollections:collections,stock,bank:{balanceCents:Number(stats?.balance)||0,inCents:Number(stats?.income)||0,outCents:Number(stats?.spent)||0,owedCents:Number(stats?.owed)||0,receivableCents:Number(stats?.receivable)||0},events:entries,legacy:legacy.results||[],settings:{methWagePerBatchCents:10000,mollyWagePerBatchCents:10000,cokeWagePerRunCents:50000,mollySalePerPillCents:10000}},200,origin);
+  return json({ok:true,version:4,dCollection:collections[0]||null,dCollections:collections,stock,bank:{balanceCents:Number(stats?.balance)||0,inCents:Number(stats?.income)||0,outCents:Number(stats?.spent)||0,owedCents:Number(stats?.owed)||0,receivableCents:Number(stats?.receivable)||0},events:entries,legacy:legacy.results||[],settings:{methWagePerBatchCents:10000,mollyWagePerBatchCents:10000,cokeWagePerRunCents:50000,mollySalePerPillCents:10000}},200,origin);
 }
 
 
