@@ -81,3 +81,16 @@ test('Collecting D again resets the countdown without stale reminder',async()=>{
   const n=posted.length;await worker.scheduled({cron:'* * * * *'},env,{waitUntil(){}});
   assert.equal(posted.length,n);
 });
+
+test('A Coke run with two batches still owes a flat $500, not $1,000',async()=>{
+  const r=await call('/api/v2/production',{
+    id:id(20),actor:'Coke Runner',product:'coke',batches:2,made:4,
+    ingredients:[ingred('ing:powdered_milk','Powdered Milk',2,15),ingred('ing:brick','Collected Brick',2,0)],
+    batchLabel:'Two Coke batches in one run',notes:''
+  });
+  assert.equal(r.status,200,JSON.stringify(r.body));
+  const x=await s();const event=x.events.find(e=>e.id===id(20));
+  assert.equal(event.amountCents,50000);
+  assert.equal(event.details.totalCents,3000);
+  assert.equal(event.paymentStatus,'pending');
+});
