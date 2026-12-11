@@ -2,6 +2,19 @@
 
 **Existing website:** https://gnachonbot.github.io/midnight-order/
 
+## V5 update: Delete test reports
+
+In **Full Report Log**, use the red **Delete** button beside a new or older report. Enter a reason (e.g. **Test order**) and type **DELETE** to confirm.
+
+- Removes the selected report and any of its linked payment confirmations from the active history.
+- Automatically recomputes the RP bank and stock totals from the remaining records, so test transactions no longer affect the figures.
+- Keeps a zero-value **Deleted report** audit entry showing the RP name, reason, deleted reference, original details and any linked payments. This sends one deletion message to the existing Discord webhook. The earlier Discord messages remain in Discord.
+- Payment confirmation entries are deleted together with their original report; deleting an audit entry is blocked.
+- Also supports deleting earlier legacy reports and D-collection test records. Removing a D collection updates the saved reminder timer.
+- **No SQL migration is needed.** The existing D1 tables remain intact. Deploy the updated `worker/midnight-order-worker.mjs` to Cloudflare and refresh the GitHub Pages site. The site requires Worker API version **5** to enable new report actions.
+
+**Important:** There are still no passwords. Anyone with access to the site can delete a report under a typed RP name. For real group transactions, use caution and review the Discord deletion receipts.
+
 ## V4 update: Buy Molly, Coke Run and exact bank balance
 
 The website changes are ready on GitHub. **You must deploy the current `worker/midnight-order-worker.mjs` to your existing Cloudflare Worker** for the new Coke Run and bank adjustment to work. The website checks for Worker version 4 to avoid posting the wrong kind of receipt.
