@@ -303,7 +303,7 @@ async function mo2Payment(env,body,origin){
   assert(d.status==='paid'||d.status==='unpaid','Choose Paid or Not paid');
   const old=await mo2Existing(env,d.id);if(old)return mo2Duplicate(old,d.id,origin);
   const target=await env.DB.prepare('SELECT id,kind,product,actor,action,amount_cents,payment_status FROM mo_events WHERE id=?').bind(d.relatedId).first();
-  assert(target&&['production','supplies','molly_buy','withdrawal'].includes(target.kind),'Use a valid production, supplies, Molly buy-in or stock sale reference.',404);
+  assert(target&&['production','supplies','molly_buy','withdrawal'].includes(target.kind),'Use a valid production, supplies, Molly member sale or stock sale reference.',404);
   assert(target.kind!=='withdrawal'||target.action==='sell','Only sales can have payment confirmations');
   assert(Number(target.amount_cents)>0,'The referenced report has no payment due');
   assert(target.payment_status!=='na','This report does not require payment');
