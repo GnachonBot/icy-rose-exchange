@@ -19,7 +19,7 @@ const who='Crew RP';
 const ingred=(sku,name,quantity,unitCost)=>({sku,name,quantity,unitCost});
 const meth=[ingred('ing:preservative','Preservative',3,40),ingred('ing:bulk_gelatin','Bulk Gelatin',3,36),ingred('ing:caffeine_pills','Caffeine Pills',5,20),ingred('ing:baggie','Baggie',1,30),ingred('ing:vacuum_seal','Vacuum Seal',1,30)];
 const s=async()=>{const r=await call('/api/v2/state');assert.equal(r.status,200,JSON.stringify(r.body));return r.body};
-test('v2 health and shared empty ledger',async()=>{let r=await s();assert.equal(r.version,4);assert.equal(r.bank.balanceCents,0);assert.equal(r.stock['product:meth']||0,0);});
+test('v2 health and shared empty ledger',async()=>{let r=await s();assert.equal(r.version,5);assert.equal(r.bank.balanceCents,0);assert.equal(r.stock['product:meth']||0,0);});
 test('out-of-origin requests rejected',async()=>{assert.equal((await call('/api/v2/state',null,'https://wrong.example')).status,403);});
 test('ingredient purchase receipt adds stock but pending cost does not debit bank',async()=>{let r=await call('/api/v2/supplies',{id:id(0),actor:who,items:meth,paymentStatus:'pending',vendor:'Test Vendor',notes:''});assert.equal(r.status,200,JSON.stringify(r.body));assert.equal(r.body.discordPosted,true);let x=await s();assert.equal(x.bank.owedCents,38800);assert.equal(x.bank.balanceCents,0);assert.equal(x.stock['ing:preservative'],3);assert.equal(x.events[0].amountCents,38800);assert.match(posted.at(-1).embeds[0].title,/SUPPLIES PURCHASE/);});
 test('pay receipt once: bank falls by $388, duplicate ID changes nothing',async()=>{const payload={id:id(7,'PC'),actor:'Treasury RP',reportId:id(0),paymentStatus:'paid',notes:'Reimbursed'};let r=await call('/api/v2/payment',payload);assert.equal(r.status,200,JSON.stringify(r.body));let x=await s();assert.equal(x.bank.balanceCents,-38800);assert.equal(x.bank.owedCents,0);const n=posted.length;r=await call('/api/v2/payment',payload);assert.equal(r.body.alreadyProcessed,true);assert.equal((await s()).bank.balanceCents,-38800);assert.equal(posted.length,n);});
@@ -134,4 +134,93 @@ test('New website labels Buy Molly, hides stock out and displays Coke Run',()=>{
  assert.match(app,/name="mb-status" value="paid"/);
  assert.match(app,/name="mb-status" value="unpaid"/);
  assert.doesNotMatch(app,/name="mb-status" value="pending"/);
+});
+
+test('Test purchase and linked PAID confirmation can be deleted together, reversing bank and stock',async()=>{
+  const before=await s();const postedBefore=posted.length;
+  const pid='MO-20261211-TESTAA',payId='PC-20261211-TESTAB',delId='MO-20261211-DELAAA';
+  let r=await call('/api/v2/supplies',{id:pid,actor:'Testing RP',items:[ingred('ing:water','Water',10,10)],paymentStatus:'pending',vendor:'Test purchase',notes:''});
+  assert.equal(r.status,200,JSON.stringify(r.body));
+  r=await call('/api/v2/payment',{id:payId,actor:'Testing RP',reportId:pid,paymentStatus:'paid',notes:'Test paid'});
+  assert.equal(r.status,200,JSON.stringify(r.body));
+  let x=await s();assert.equal(x.bank.balanceCents,before.bank.balanceCents-10000);
+  assert.equal(x.stock['ing:water'],before.stock['ing:water']+10);
+  r=await call('/api/v2/delete',{id:delId,actor:'Testing RP',reportId:pid,reason:'Test order complete',confirm:'DELETE'});
+  assert.equal(r.status,200,JSON.stringify(r.body));assert.equal(r.body.deleted,true);
+  assert.equal(r.body.linkedPaymentsDeleted,1);assert.equal(r.body.bankDeltaCents,10000);
+  x=await s();assert.equal(x.bank.balanceCents,before.bank.balanceCents);
+  assert.equal(x.stock['ing:water'],before.stock['ing:water']);
+  assert.equal(x.events.some(e=>e.id===pid),false);assert.equal(x.events.some(e=>e.id===payId),false);
+  const audit=x.events.find(e=>e.id===delId);assert.equal(audit.action,'deleted');
+  assert.equal(audit.details.reason,'Test order complete');assert.equal(audit.details.deletedReport.id,pid);
+  assert.ok(posted.length>=postedBefore+3);
+  assert.match(posted.at(-1).embeds[0].title,/REPORT DELETED/);
+  assert.equal(posted.at(-1).embeds[0].description.includes('Test order complete'),true);
+  const count=posted.length;
+  r=await call('/api/v2/delete',{id:delId,actor:'Testing RP',reportId:pid,reason:'Test order complete',confirm:'DELETE'});
+  assert.equal(r.status,200);assert.equal(r.body.alreadyProcessed,true);
+  assert.equal(posted.length,count);assert.equal((await s()).bank.balanceCents,before.bank.balanceCents);
+});
+test('Deleting a payment entry also deletes its original sale and linked confirmations',async()=>{
+  const before=await s();
+  const sale='MO-20261211-SALEAA',payment='PC-20261211-PAYAAA',del='MO-20261211-DELBBB';
+  let r=await call('/api/v2/molly-buy',{id:sale,actor:'Test crew',quantity:2,source:'Test member',paymentStatus:'unpaid',notes:''});
+  assert.equal(r.status,200,JSON.stringify(r.body));
+  r=await call('/api/v2/payment',{id:payment,actor:'Test crew',reportId:sale,paymentStatus:'paid',notes:''});
+  assert.equal(r.status,200,JSON.stringify(r.body));
+  r=await call('/api/v2/delete',{id:del,actor:'Test crew',reportId:payment,reason:'Delete test sale',confirm:'DELETE'});
+  assert.equal(r.status,200,JSON.stringify(r.body));assert.equal(r.body.deletedReportId,sale);
+  const x=await s();assert.equal(x.stock['product:molly'],before.stock['product:molly']);
+  assert.equal(x.bank.balanceCents,before.bank.balanceCents);
+  assert.equal(x.bank.receivableCents,before.bank.receivableCents);
+  assert.equal(x.events.some(e=>e.id===sale||e.id===payment),false);
+});
+test('Deletion requires the typed confirmation and audit records cannot be deleted',async()=>{
+  const bad='MO-20261211-DELCCC';
+  let r=await call('/api/v2/delete',{id:bad,actor:'Test crew',reportId:'MO-20261211-DELAAA',reason:'Remove audit',confirm:'DELETE'});
+  assert.equal(r.status,409);assert.match(r.body.error,/audit/);
+  r=await call('/api/v2/delete',{id:bad,actor:'Test crew',reportId:'MO-20261211-DELBBB',reason:'No approval',confirm:'NO'});
+  assert.equal(r.status,422);assert.match(r.body.error,/DELETE/);
+  assert.ok((await s()).events.some(e=>e.id==='MO-20261211-DELBBB'));
+});
+test('Delete a bank test deposit and restore recorded cash while keeping an audit entry',async()=>{
+  const old=await s(),bid='MO-20261211-BANKAA',del='MO-20261211-DELDDD';
+  let r=await call('/api/v2/bank',{id:bid,actor:'Treasurer RP',action:'deposit',amount:123,reason:'Test bank transfer',notes:''});
+  assert.equal(r.status,200);
+  assert.equal((await s()).bank.balanceCents,old.bank.balanceCents+12300);
+  r=await call('/api/v2/delete',{id:del,actor:'Treasurer RP',reportId:bid,reason:'Test transaction',confirm:'DELETE'});
+  assert.equal(r.status,200,JSON.stringify(r.body));const x=await s();
+  assert.equal(x.bank.balanceCents,old.bank.balanceCents);assert.equal(x.events.some(e=>e.id===bid),false);
+  assert.ok(x.events.some(e=>e.id===del&&e.action==='deleted'));
+});
+test('Delete a D collection test entry without resurrecting a stale five-hour reminder',async()=>{
+  const original=await s();const due=original.dCollection;
+  assert.ok(due);const del='MO-20261211-DELDDD'.replace('DELDDD','DELEEE');
+  const r=await call('/api/v2/delete',{id:del,actor:'Tester RP',reportId:due.id,reason:'Test D collection',confirm:'DELETE'});
+  assert.equal(r.status,200,JSON.stringify(r.body));
+  const x=await s();assert.equal(x.dCollections.some(y=>y.id===due.id),false);
+  assert.equal(x.dCollection?.id,id(18));
+  assert.equal(x.bank.balanceCents,original.bank.balanceCents);
+  const count=posted.length;
+  await worker.scheduled({cron:'* * * * *'},env,{waitUntil(){}});
+  assert.equal(posted.length,count);
+});
+test('Delete old Midnight Order production from legacy reports and remove its legacy stock',async()=>{
+  const pid='MO-20261211-LEGACY',del='MO-20261211-DELFFF';
+  const before=await s();
+  db.prepare("INSERT INTO reports(id,type,product,actor,action,quantity,movement,total_cents,payment_status,details_json) VALUES(?,?,?,?,?,?,?,?,?,?)")
+    .run(pid,'production','meth','Test RP','',4,4,0,'na','{}');
+  let x=await s();assert.equal(x.stock['product:meth'],before.stock['product:meth']+4);
+  let r=await call('/api/v2/delete',{id:del,actor:'Test RP',reportId:pid,reason:'Old test order',confirm:'DELETE'});
+  assert.equal(r.status,200,JSON.stringify(r.body));x=await s();
+  assert.equal(x.stock['product:meth'],before.stock['product:meth']);
+  assert.ok(x.events.some(e=>e.id===del&&e.action==='deleted'));
+  assert.ok(!x.legacy.some(y=>y.id===pid));
+});
+test('History offers report Delete buttons without enabling deletion of audit records',()=>{
+  const app=readFileSync(new URL('../site/app.js',import.meta.url),'utf8');
+  assert.match(app,/data-delete-id/);assert.match(app,/function deleteReport/);
+  assert.match(app,/action==="deleted"/);assert.match(app,/Delete cancelled/);
+  const html=readFileSync(new URL('../site/index.html',import.meta.url),'utf8');
+  assert.match(html,/app\.js\?v=report-delete-20261211/);
 });
