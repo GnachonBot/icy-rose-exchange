@@ -50,3 +50,17 @@ CREATE TABLE IF NOT EXISTS mo_stock_moves (
   FOREIGN KEY(event_id) REFERENCES mo_events(id)
 );
 CREATE INDEX IF NOT EXISTS idx_mo_stock_sku ON mo_stock_moves(sku);
+
+-- D collection check-ins and one-shot five-hour Discord reminder.
+-- Independent table; does not change or delete existing stock / bank records.
+CREATE TABLE IF NOT EXISTS mo_d_collections (
+  id TEXT PRIMARY KEY,
+  actor TEXT NOT NULL,
+  notes TEXT NOT NULL DEFAULT '',
+  collected_at TEXT NOT NULL,
+  due_at TEXT NOT NULL,
+  reminded_at TEXT,
+  reminder_claimed_at TEXT,
+  discord_status TEXT NOT NULL DEFAULT 'pending'
+);
+CREATE INDEX IF NOT EXISTS idx_mo_d_collections_recent ON mo_d_collections(collected_at DESC, id DESC);
