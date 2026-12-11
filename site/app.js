@@ -1,426 +1,337 @@
 "use strict";
 
-const VIEWS = {
-  pawn: { title: "Pawn Shop", eyebrow: "SHOP / CUSTOMER SALES", subtitle: "Build a customer order. Choose items, set quantities, and the total updates instantly.", chip: "Selling to customers" },
-  buying: { title: "Buying Calculator", eyebrow: "SHOP / CUSTOMER PURCHASES", subtitle: "Work out exactly what to pay customers, using your fixed buying prices and custom item offers.", chip: "Buying from customers" },
-  bulk: { title: "Bulk Orders", eyebrow: "SHOP / ORDERS & CRAFTING", subtitle: "Plan customer orders, calculate exact materials, and notify Discord when an order is placed.", chip: "Live crafting requirements" },
-  inventory: { title: "Inventory", eyebrow: "SHOP / SHARED STOCK", subtitle: "Count finished goods and materials. Sales deduct stock, purchases add stock, and crafting uses materials.", chip: "Shared through Cloudflare" },
-  cash: { title: "Cash Calculator", eyebrow: "SHOP / CASH COUNTER", subtitle: "Count Stacks and Rolls together, even when each one has a different value.", chip: "Two cash types" },
-  prices: { title: "Items & Prices", eyebrow: "SHOP / LIVE PRICE LIST", subtitle: "Browse every item and material, including live updates saved by staff.", chip: "Cloudflare + Excel" },
-  admin: { title: "Manage Items", eyebrow: "SHOP / STAFF ADMIN", subtitle: "Update buying and selling prices, add products, edit recipes and track changes.", chip: "Admins only" },
-  users: { title: "Manage Staff", eyebrow: "SHOP / ACCOUNT SETTINGS", subtitle: "Control employee accounts, access and password resets.", chip: "Admins only" }
-};
-
-let data = null;
-let workbookData = null;
-let lastCatalogueFetch = 0;
-let catalogue = [];
-let lookup = new Map();
-let currentView = "pawn";
-let toastTimer;
-let orderPosting = false;
-let personalCheckoutSupported = false;
-const RECEIPT_LIMIT = 50;
-const MAX_RECEIPT_QTY = 10000;
-const MAX_RECEIPT_PRICE = 10000000;
-const receiptEndpoint = String(window.ICY_ROSE_CONFIG?.receiptEndpoint || "").trim();
+/* Midnight Order RP: standalone web client. Reuses the Icy Rose approach of
+   public GitHub Pages + a small Cloudflare Worker + D1 + private Discord webhook.
+   There is deliberately no password or verified identity. */
+const CFG = window.MIDNIGHT_CONFIG || {};
 const APP = document.getElementById("app");
-
-// Older Workers ignore funding type; disable personal checkout until compatibility is verified.
-async function checkPersonalCheckoutSupport(){
-  personalCheckoutSupported=false;
-  if(receiptEndpoint){
-    try{
-      const base=receiptEndpoint.replace(/\/receipt\/?$/,"").replace(/\/$/,"");
-      const response=await fetch(base+"/checkout/capabilities",{cache:"no-store",signal:AbortSignal.timeout(6000)});
-      const info=await response.json();
-      personalCheckoutSupported=response.ok&&info?.ok===true&&info?.personalCheckout===true;
-    }catch(error){console.warn("Personal checkout unavailable until Worker is updated",error);}
-  }
-  const button=document.getElementById("complete-personal");
-  if(button){
-    button.disabled=!personalCheckoutSupported;
-    button.title=personalCheckoutSupported?"Use your own money":"Requires the updated Cloudflare Worker";
-  }
-}
-
-const localKey = "icy-rose-shop-v1";
-let saved = {};
-try { saved = JSON.parse(localStorage.getItem(localKey) || "{}"); } catch { saved = {}; }
-const state = {
-  pawnCart: Array.isArray(saved.pawnCart) ? saved.pawnCart : [],
-  buyingCart: Array.isArray(saved.buyingCart) ? saved.buyingCart : [],
-  cash: saved.cash || {},
-  bulkDraft: Array.isArray(saved.bulkDraft) ? saved.bulkDraft : [],
-  bulkCustomer: saved.bulkCustomer || "",
-  bulkNotes: saved.bulkNotes || "",
-  bulkRequestId: saved.bulkRequestId || null,
-  pendingReceiptIds: saved.pendingReceiptIds || {},
-  pendingReceiptFunding: saved.pendingReceiptFunding || {},
-  priceFilter: "All",
-  priceSearch: ""
+const NAME_INPUT = document.getElementById("rp-name");
+const STATUS = document.getElementById("connection-status");
+const LABELS = {dashboard:"Overview",meth:"Meth production",weed:"Weed production",molly:"Molly production",withdrawal:"Stock taken out",payment:"Confirm payment",activity:"Report history"};
+const PRODUCT_LABELS = {meth:"Meth",weed:"Weed",molly:"Molly"};
+const STORAGE = "midnight-order-rp-v1";
+let persisted = {};
+try { persisted = JSON.parse(localStorage.getItem(STORAGE) || "{}"); } catch {}
+const S = {
+  view:"dashboard",
+  name: typeof persisted.name==="string" ? persisted.name : "",
+  templates: persisted.templates && typeof persisted.templates==="object" ? persisted.templates : {},
+  pending: persisted.pending && typeof persisted.pending==="object" ? persisted.pending : {},
+  connected: false,
+  state: { totals:{meth:0,weed:0,molly:0}, reports:[], pending:0 },
+  currentPaymentRef:"",
+  filter:"all",
+  busy:false
 };
-
-function persist() {
-  try { localStorage.setItem(localKey, JSON.stringify({pawnCart:state.pawnCart,buyingCart:state.buyingCart,cash:state.cash,bulkDraft:state.bulkDraft,bulkCustomer:state.bulkCustomer,bulkNotes:state.bulkNotes,bulkRequestId:state.bulkRequestId,pendingReceiptIds:state.pendingReceiptIds,pendingReceiptFunding:state.pendingReceiptFunding})); } catch {}
+const $ = (id) => document.getElementById(id);
+const escapeHTML = v => String(v ?? "").replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[ch]));
+const money = n => (CFG.currency || "$") + Number(n || 0).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2});
+const count = n => Number(n || 0).toLocaleString("en-US",{maximumFractionDigits:0});
+const amount = n => Number(n||0).toLocaleString("en-US",{maximumFractionDigits:2});
+const int = n => Number.isFinite(Number(n)) ? Number(n) : 0;
+const baseUrl = String(CFG.workerUrl || "").replace(/\/+$/g,"").trim();
+const currencyCents = value => Math.round((value + Number.EPSILON)*100);
+function saveLocal(){try{localStorage.setItem(STORAGE,JSON.stringify({name:S.name,templates:S.templates,pending:S.pending}));}catch{}}
+let toastHandle;
+function toast(message,type=""){
+  const el=$("toast");el.textContent=message;el.className=`toast show ${type}`;
+  clearTimeout(toastHandle);toastHandle=setTimeout(()=>el.classList.remove("show"),6200);
 }
-function currency(num) {
-  if (num === null || num === undefined || !Number.isFinite(Number(num))) return "Not set";
-  const n = Number(num);
-  return "$" + n.toLocaleString("en-US", {minimumFractionDigits: Number.isInteger(n) ? 0 : 2, maximumFractionDigits:2});
+function safeName(){const name=NAME_INPUT.value.trim();if(name.length<2){NAME_INPUT.focus();toast("Enter your RP name at the top before posting.","error");return null;}return name;}
+function makeRef(prefix="MO"){
+  const date=new Date().toISOString().slice(0,10).replace(/-/g,"");
+  const bytes=new Uint8Array(6);crypto.getRandomValues(bytes);
+  const part=Array.from(bytes,b=>"ABCDEFGHJKLMNPQRSTUVWXYZ23456789"[b%32]).join("");
+  return `${prefix}-${date}-${part}`;
 }
-function node(tag, cls, text) {
-  const n=document.createElement(tag);
-  if (cls) n.className=cls;
-  if (text!==undefined && text!==null) n.textContent=String(text);
-  return n;
+function refFor(key,prefix="MO"){if(!S.pending[key]){S.pending[key]=makeRef(prefix);saveLocal();}return S.pending[key];}
+function clearRef(key){delete S.pending[key];saveLocal();}
+function identityNote(){return `<div class="form-hint">This report posts as <strong class="identity-name">${escapeHTML(S.name.trim() || "the name you type at the top")}</strong>. The name is self-reported; no password or verification is used.</div>`;}
+function offlineNotice(){return S.connected?"":`<div class="notice warning"><strong>Discord reporting isn't connected yet.</strong> You can try the calculators now, but live posting and shared report history need the Cloudflare Worker URL in <span class="mono">site/config.js</span>.</div>`;}
+function title(title,subtitle,eyebrow="MIDNIGHT ORDER / REPORTING"){
+  return `<div class="page-heading"><div><div class="eyebrow">${escapeHTML(eyebrow)}</div><h1>${escapeHTML(title)}</h1><p class="subtitle">${escapeHTML(subtitle)}</p></div></div>`;
 }
-function el(html) {
-  const wrapper=document.createElement("div");
-  wrapper.innerHTML=html.trim();
-  return wrapper.firstElementChild;
+function pill(status){const value=String(status||"n/a");return `<span class="status-pill ${value.replace(/[^a-z]/g,"")}">${escapeHTML(({pending:"Pending",unpaid:"Not paid",paid:"Paid",na:"N/A"})[value] || value)}</span>`;}
+function formatDate(value){try{return new Date(value).toLocaleString("en-GB",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"});}catch{return value||"";}}
+function labelReport(r){
+  if(r.type==="production")return `${PRODUCT_LABELS[r.product]||r.product} production`;
+  if(r.type==="withdrawal")return `${PRODUCT_LABELS[r.product]||r.product} — ${r.action==="sell"?"taken to sell":"taken to use"}`;
+  return `Payment confirmation`;
 }
-function notify(msg) {
-  const t=document.getElementById("toast");
-  clearTimeout(toastTimer); t.textContent=msg; t.classList.add("visible");
-  toastTimer=setTimeout(()=>t.classList.remove("visible"),3200);
+function reportRow(r){
+  const main=r.type==="payment"?`${escapeHTML(r.actor)} · ${r.relatedId?"For "+escapeHTML(r.relatedId):"Payment update"}`:`${escapeHTML(r.actor)} · ${count(r.quantity)} ${escapeHTML(r.product)} units`;
+  return `<div class="report-row"><div><strong>${escapeHTML(labelReport(r))}</strong><small>${main} · ${formatDate(r.createdAt)}</small></div><div class="report-trailing">${pill(r.paymentStatus)}<button type="button" class="small-link mini-ref" data-copy="${escapeHTML(r.id)}" title="Copy report reference">${escapeHTML(r.id)} ⧉</button></div></div>`;
 }
-function canTransact(product,mode){return !!product && (mode==='pawn'?product.canSell!==false:product.canBuy!==false);}
-function priceFor(product, mode) {
-  return mode === "pawn" ? product.shopPrice : product.buyPrice;
+function open(view){
+  if(!(view in LABELS))view="dashboard";
+  S.view=view;
+  document.querySelectorAll(".nav-item[data-view]").forEach(b=>b.classList.toggle("selected",b.dataset.view===view));
+  $("breadcrumb-name").textContent=LABELS[view].toUpperCase();
+  document.title=`${LABELS[view]} | Midnight Order`;
+  closeMenu();
+  if(view==="dashboard")renderDashboard();
+  else if(view==="meth"||view==="weed"||view==="molly")renderProduction(view);
+  else if(view==="withdrawal")renderWithdrawal();
+  else if(view==="payment")renderPayment();
+  else if(view==="activity")renderActivity();
+  window.scrollTo({top:0,behavior:"smooth"});
 }
-function cartFor(mode) { return mode === "pawn" ? state.pawnCart : state.buyingCart; }
-function resetPendingReceipt(mode) {
-  delete state.pendingReceiptIds[mode];
-  delete state.pendingReceiptFunding[mode];
+function renderDashboard(){
+  const t=S.state.totals || {},rows=(S.state.reports||[]).slice(0,5);
+  APP.innerHTML=`
+    <section class="hero"><div class="hero-copy"><div class="hero-overline">THE FAMILY / OPERATIONS DESK</div><h2>THE NIGHT<br><span>KEEPS RECORD.</span></h2><p>One place for production costs, product taken out, and payment confirmations. Each submission is recorded and sent to the Discord reporting channel.</p><button class="button" type="button" data-go="withdrawal">Create a stock report <span>↗</span></button></div><img class="hero-logo" src="assets/midnight-order-logo.webp" alt="Midnight Order logo" /></section>
+    <div class="kpis">
+      <div class="kpi"><div class="kpi-top"><span>METH REPORTED STOCK</span><span class="kpi-icon">◧</span></div><strong>${count(t.meth)}</strong><small>Production recorded to date</small></div>
+      <div class="kpi"><div class="kpi-top"><span>WEED REPORTED STOCK</span><span class="kpi-icon">❖</span></div><strong>${count(t.weed)}</strong><small>Produced minus taken out</small></div>
+      <div class="kpi"><div class="kpi-top"><span>MOLLY REPORTED STOCK</span><span class="kpi-icon">◇</span></div><strong>${count(t.molly)}</strong><small>Produced minus taken out</small></div>
+      <div class="kpi"><div class="kpi-top"><span>UNSETTLED SALES</span><span class="kpi-icon">◷</span></div><strong>${count(S.state.pending)}</strong><small>Marked pending or not paid</small></div>
+    </div>
+    ${offlineNotice()}
+    <div class="section-key">QUICK ACTIONS</div>
+    <div class="quick-grid">
+      <button class="card quick-card" type="button" data-go="meth"><span class="quick-symbol">◧</span><span class="quick-title">Meth</span><p>Five ingredients, spending and batch cost calculator.</p><span class="quick-link">LOG PRODUCTION →</span></button>
+      <button class="card quick-card" type="button" data-go="weed"><span class="quick-symbol">❖</span><span class="quick-title">Weed</span><p>Water, fertilizer and total cost of each batch.</p><span class="quick-link">LOG PRODUCTION →</span></button>
+      <button class="card quick-card" type="button" data-go="molly"><span class="quick-symbol">◇</span><span class="quick-title">Molly</span><p>Three ingredients and cost per item produced.</p><span class="quick-link">LOG PRODUCTION →</span></button>
+    </div>
+    <div class="section-key">RECORDS & PAYMENTS</div>
+    <div class="grid-two">
+      <section class="card card-pad"><h3 class="panel-title">Recent reports</h3><p class="panel-desc">Latest activity from the shared operations log.</p><div class="report-list">${rows.length?rows.map(reportRow).join(""):`<div class="empty">${S.connected?"No reports yet — make the first entry.":"Reports will appear here once Discord reporting is connected."}</div>`}</div><button type="button" data-go="activity" class="button button-quiet" style="margin-top:18px">View all reports →</button></section>
+      <section class="card card-pad"><h3 class="panel-title">Keep the books straight.</h3><p class="panel-desc">Product going out needs a clear record of who took it, why, and whether the sale was paid.</p><div class="subtle-box"><strong>1. Log a withdrawal</strong><br>Choose Weed or Molly, selling or use, and the quantity taken.<br><br><strong>2. Record payment status</strong><br>Mark paid, not paid, or pending when taking it out.<br><br><strong>3. Confirm it later</strong><br>Use the reference number to send a separate payment confirmation to Discord.</div><div class="form-actions" style="margin-top:19px"><button type="button" class="button button-outline" data-go="withdrawal">Stock taken out ↗</button><button type="button" class="button button-quiet" data-go="payment">Confirm payment ✓</button></div></section>
+    </div><p class="form-hint" style="margin-top:20px">Stock totals cover <strong>reports submitted through this website only</strong>. Enter any existing stock through production reports if you want those quantities reflected. Negative stock means more has been taken out than reported produced.</p>`;
 }
-function getLine(mode, entry) {
-  const item=lookup.get(entry.id);
-  if (!item || !canTransact(item,mode)) return null;
-  const qty = Number(entry.qty) || 0;
-  const base=priceFor(item,mode);
-  const unit=entry.override !== null && entry.override !== undefined && entry.override !== "" ? Number(entry.override) : base;
-  return {item,qty,unit,total:unit===null||unit===undefined?null:qty*unit,override:entry.override};
+function defaultsFor(product){
+  const shared=CFG.recipes?.[product]?.ingredients || [];
+  const local=S.templates?.[product];
+  if(!Array.isArray(local)||local.length!==shared.length)return shared;
+  return shared.map((ing,i)=>({...ing,...local[i]}));
 }
-function cartMetrics(mode) {
-  const lines=cartFor(mode).map(x=>getLine(mode,x)).filter(Boolean);
-  return {lines,units:lines.reduce((a,l)=>a+l.qty,0),total:lines.reduce((a,l)=>a+(l.total||0),0),unset:lines.filter(l=>l.unit===null).length};
-}
-function heading(view) {
-  return `<div class="page-heading"><div><div class="eyebrow">${view.eyebrow}</div><h1>${view.title}</h1><p>${view.subtitle}</p></div><div class="label-chip">${view.chip}</div></div>`;
-}
-function metric(title,value,description="") {
-  return `<div class="metric"><span class="metric-title">${title}</span><strong>${value}</strong><small>${description}</small></div>`;
-}
-function setView(name) {
-  if (!data || !VIEWS[name]) return;
-  if(!IcyAuth.isAdmin() && !["pawn","buying"].includes(name)){notify("Admins only.");return;}
-  currentView=name;
-  document.querySelectorAll(".nav-item").forEach(x=>{
-    x.classList.toggle("selected", x.dataset.view===name);
-    x.setAttribute("aria-current",x.dataset.view===name?"page":"false");
-  });
-  document.getElementById("current-section").textContent=VIEWS[name].title;
-  if(name==="pawn" || name==="buying") renderCart(name);
-  else if(name==="bulk") renderBulk();
-  else if(name==="inventory") renderInventory();
-  else if(name==="cash") renderCash();
-  else if(name==="admin") renderAdmin();
-  else if(name==="users") IcyUsers.render();
-  else renderPrices();
-}
-
-function appendSearchOptions(input) {
-  const datalist=node("datalist");
-  datalist.id="product-options";
-  catalogue.filter(p=>canTransact(p,currentView)).forEach(p=>{
-    const option=node("option");
-    option.value=`${p.displayName} · ${p.group}`;
-    datalist.appendChild(option);
-  });
-  input.setAttribute("list",datalist.id);
-  return datalist;
-}
-function findProduct(raw) {
-  const term=String(raw||"").trim().toLowerCase();
-  return catalogue.find(p=>`${p.displayName} · ${p.group}`.toLowerCase()===term)
-    || catalogue.find(p=>p.displayName.toLowerCase()===term || p.name.toLowerCase()===term)
-    || (catalogue.filter(p=>p.displayName.toLowerCase().includes(term)).length===1 && term
-        ? catalogue.find(p=>p.displayName.toLowerCase().includes(term)):null);
-}
-function addItem(mode,id,qty=1) {
-  const product=lookup.get(id);
-  if(!product)return;
-  if(!canTransact(product,mode)){notify(`${product.displayName} is not available for ${mode==='pawn'?'selling':'buying'}.`);return;}
-  const cart=cartFor(mode);
-  const prior=cart.find(x=>x.id===id);
-  if(prior) prior.qty=Math.min(MAX_RECEIPT_QTY,prior.qty+qty);
-  else cart.push({id,qty,override:null});
-  resetPendingReceipt(mode);
-  persist();
-  setView(mode);
-  notify(`${product.displayName} added to ${mode==="pawn"?"sales":"buying"} cart`);
-}
-function renderCart(mode) {
-  const summary=cartMetrics(mode);
-  const isPawn=mode==="pawn";
-  const label=isPawn?"TOTAL TO CHARGE":"TOTAL TO PAY";
-  APP.innerHTML=heading(VIEWS[mode])+
-    `<section class="metrics">${metric(label,currency(summary.total),"Automatically calculated")}${metric("Products in cart",summary.lines.length,"Different items")}${metric("Total quantity",summary.units,"Units in this order")}</section>
-    <div class="workspace">
-      <section class="card">
-        <div class="card-header"><div><h2 class="card-title">${isPawn?"Customer sale":"Customer buying order"}</h2><p class="card-subtitle">Select a product or material, then add a quantity.</p></div><span class="tag ${isPawn?"":"tag-rose"}">${summary.lines.length} lines</span></div>
-        <div class="card-body"><form id="add-form" class="add-form" autocomplete="off"><div><label class="form-label" for="product-search">Search items & materials</label><input id="product-search" class="input" type="search" placeholder="Type or choose an item…" required></div><div><label class="form-label" for="product-qty">Quantity</label><input id="product-qty" class="input qty-field" type="number" min="1" max="10000" step="1" value="1" required></div><button class="btn btn-primary" type="submit">＋ Add item</button></form><div id="list-holder"></div></div>
+function prodIngredientRow(ingredient,i){return `<tr>
+  <td><input class="form-input ingredient-name" aria-label="Ingredient ${i+1} name" maxlength="55" value="${escapeHTML(ingredient.name)}" /></td>
+  <td><input class="form-input ingredient-qty" aria-label="Amount used for ingredient ${i+1}" type="number" step="any" min="0" max="1000000" value="0" /></td>
+  <td><input class="form-input ingredient-cost" aria-label="Cost per unit of ingredient ${i+1}" type="number" step="0.01" min="0" max="1000000000" value="${Number(ingredient.cost||0)}" /></td>
+  <td class="line-total">${money(0)}</td>
+</tr>`;}
+function renderProduction(product){
+  const meta=CFG.recipes?.[product],list=defaultsFor(product);
+  if(!meta||!list.length){APP.innerHTML="<div class='notice warning'>Recipe configuration is missing.</div>";return;}
+  APP.innerHTML=title(`${meta.title} production`,`Record what went into this batch, how much in-game money was spent, and how many items were made. Each submission adds to the shared reported stock.`,`PRODUCTION / ${meta.title.toUpperCase()}`)+offlineNotice()+`
+    <div class="form-layout">
+      <section class="card card-pad">
+        <h2 class="panel-title">Batch ingredients</h2><p class="panel-desc">${escapeHTML(meta.description)}. Edit the ingredient names, quantities and unit costs whenever you need.</p>
+        <div class="ingredients-wrap"><table class="ingredient-table"><thead><tr><th style="width:39%">INGREDIENT</th><th style="width:22%">AMOUNT USED</th><th style="width:23%">COST / UNIT</th><th style="width:16%">TOTAL</th></tr></thead><tbody id="ingredient-rows">${list.map(prodIngredientRow).join("")}</tbody></table></div>
+        <div class="form-actions" style="margin-top:17px"><button type="button" id="save-ingredient-defaults" class="button button-quiet">Save names & costs on this device</button><button type="button" id="reset-ingredient-defaults" class="button button-quiet">Use shared defaults</button></div>
+        <p class="form-hint">Shared starter ingredient names and costs are set in <strong>site/config.js</strong>. Changes on this screen affect this report only unless saved as local defaults.</p>
+        <div class="sep"></div>
+        <div class="form-grid"><div class="form-group"><label class="form-label" for="made-count">Items made in this batch</label><input class="form-input" id="made-count" type="number" step="1" min="1" max="1000000" placeholder="e.g. 50" /></div><div class="form-group"><label class="form-label" for="batch-label">Batch / reference (optional)</label><input class="form-input" id="batch-label" maxlength="65" placeholder="e.g. Evening batch" /></div></div>
+        <div class="form-group" style="margin-top:18px"><label class="form-label" for="batch-notes">Extra notes (optional)</label><textarea class="form-textarea" id="batch-notes" maxlength="400" placeholder="Anything the group should know about this batch…"></textarea></div>
       </section>
-      <aside class="card"><div class="card-header"><div><h2 class="card-title">Order summary</h2><p class="card-subtitle">${isPawn?"Customer pays you":"You pay the customer"}</p></div></div>
-        <div class="checkout"><div class="form-label">${label}</div><div class="checkout-total ${isPawn?"money-ice":"money-rose"}">${currency(summary.total)}</div>
-          <div class="summary-rows"><div class="summary-row"><span>Item lines</span><strong>${summary.lines.length}</strong></div><div class="summary-row"><span>Total units</span><strong>${summary.units}</strong></div><div class="summary-row"><span>Unpriced items</span><strong>${summary.unset}</strong></div></div>
-          <div class="receipt-controls">
-            <p class="hint" id="receipt-help">${receiptEndpoint ? `Signed in as <strong>${IcyAuth.currentUser()?.name||'Staff'}</strong>. Your name appears on the Discord receipt automatically.` : "Discord isn't connected yet. Set your Worker URL in site/config.js."}</p>
-          </div>
-          <div class="checkout-actions">
-            <button type="button" id="complete-order" class="btn btn-primary" ${receiptEndpoint ? "" : "disabled"}>✓ Shop Checkout</button>
-            <button type="button" id="complete-personal" class="btn btn-personal" ${receiptEndpoint && personalCheckoutSupported ? "" : "disabled"} title="${personalCheckoutSupported ? "Use your own money" : "Requires the updated Cloudflare Worker"}">♙ Personal Checkout</button>
-            <p class="checkout-funds-note">Personal checkout uses your own money or pays you personally. Both checkouts change the same shared stock and send a receipt.</p>
-            <button type="button" id="copy-receipt" class="btn btn-ice">Copy order</button><button type="button" id="clear-cart" class="btn btn-danger">Clear cart</button>
-          </div>
-        </div>
-      </aside>
+      <aside class="card summary-card"><div class="summary-header"><span>BATCH SUMMARY</span><strong>${escapeHTML(meta.title)} / Production</strong></div><div class="summary-content">
+        <div class="summary-line"><span>Ingredient lines</span><strong>${list.length}</strong></div>
+        <div class="summary-line"><span>Items made</span><strong id="summary-made">0</strong></div>
+        <div class="summary-line"><span>Cost per item</span><strong id="summary-unit-cost">${money(0)}</strong></div>
+        <div class="summary-total"><span>TOTAL AMOUNT SPENT</span><strong id="summary-total-cost">${money(0)}</strong></div>
+        <p class="summary-note">All figures are in-game roleplay values. Discord receives a full ingredient breakdown and the reporter's name.</p>
+        <div class="submit-area"><button type="button" id="submit-production" class="button full">✦ Post production report to Discord</button>${identityNote()}</div>
+      </div></aside>
     </div>`;
-  const addInput=document.getElementById("product-search");
-  addInput.after(appendSearchOptions(addInput));
-  document.getElementById("add-form").addEventListener("submit",e=>{
-    e.preventDefault();
-    const product=findProduct(addInput.value);
-    if(!product) { notify("Choose a valid item from the suggestions."); addInput.focus(); return; }
-    if(!canTransact(product,mode)){notify(`This item is not available for ${mode==='pawn'?'selling':'buying'}.`);return;}
-    const qty=Math.floor(Number(document.getElementById("product-qty").value));
-    if(!Number.isFinite(qty)||qty<1||qty>MAX_RECEIPT_QTY) {notify("Enter a quantity of at least 1.");return;}
-    addItem(mode,product.id,qty);
+  document.querySelectorAll("#ingredient-rows input").forEach(i=>i.addEventListener("input",updateProductionPreview));
+  $("made-count").addEventListener("input",updateProductionPreview);
+  $("save-ingredient-defaults").addEventListener("click",()=>{
+    S.templates[product]=[...document.querySelectorAll("#ingredient-rows tr")].map(tr=>({name:tr.querySelector(".ingredient-name").value.trim(),cost:Number(tr.querySelector(".ingredient-cost").value||0)}));
+    saveLocal();toast("Ingredient names and costs saved on this browser.","success");
   });
-  document.getElementById("clear-cart").addEventListener("click",()=>{
-    if(!cartFor(mode).length)return;
-    if(!confirm("Clear this cart?"))return;
-    cartFor(mode).length=0;resetPendingReceipt(mode);persist();setView(mode);notify("Cart cleared");
-  });
-  document.getElementById("copy-receipt").addEventListener("click",()=>copyReceipt(mode));
-  document.getElementById("complete-order").addEventListener("click",()=>completeOrder(mode,"shop"));
-  document.getElementById("complete-personal").addEventListener("click",()=>completeOrder(mode,"personal"));
-  renderCartTable(mode);
+  $("reset-ingredient-defaults").addEventListener("click",()=>{delete S.templates[product];saveLocal();renderProduction(product);toast("Shared ingredient defaults restored.");});
+  $("submit-production").addEventListener("click",()=>submitProduction(product));
+  updateProductionPreview();
 }
-function renderCartTable(mode) {
-  const holder=document.getElementById("list-holder");
-  const lines=cartMetrics(mode).lines;
-  holder.innerHTML="";
-  if(!lines.length){
-    holder.append(el(`<div class="empty-state"><div class="empty-icon">▣</div><strong>Your cart is empty</strong><p>Choose an item above to start calculating ${mode==="pawn"?"a customer sale":"a customer payout"}.</p></div>`));return;
-  }
-  const divider=node("div","divider");holder.append(divider);
-  const scroll=node("div","table-scroll");const table=node("table","data-table");
-  table.innerHTML=`<thead><tr><th>Item</th><th>Qty</th><th>Unit price</th><th>Custom price</th><th>Line total</th><th aria-label="Remove"></th></tr></thead>`;
-  const tbody=node("tbody");
-  lines.forEach(line=>{
-    const tr=node("tr");
-    const tdName=node("td");tdName.append(node("span","product-name",line.item.displayName),node("span","product-sub",line.item.group));tr.append(tdName);
-    const tdQty=node("td");const qty=node("input","input numeric-input");qty.type="number";qty.min="1";qty.max=String(MAX_RECEIPT_QTY);qty.step="1";qty.value=line.qty;qty.setAttribute("aria-label",`Quantity for ${line.item.displayName}`);tdQty.append(qty);tr.append(tdQty);
-    const tdUnit=node("td","money money-ice",currency(priceFor(line.item,mode)));tr.append(tdUnit);
-    const tdOverride=node("td");const override=node("input","input numeric-input price-override");override.type="number";override.min="0";override.step="0.01";override.placeholder="Default";override.value=line.override===null||line.override===undefined?"":line.override;override.setAttribute("aria-label",`Custom unit price for ${line.item.displayName}`);tdOverride.append(override);tr.append(tdOverride);
-    const tdTotal=node("td",line.unit===null?"amount-warning":"money money-rose",line.total===null?"Not set":currency(line.total));tr.append(tdTotal);
-    const tdRemove=node("td");const remove=node("button","icon-button","×");remove.type="button";remove.title=`Remove ${line.item.displayName}`;tdRemove.append(remove);tr.append(tdRemove);
-    const row=cartFor(mode).find(x=>x.id===line.item.id);
-    qty.addEventListener("change",()=>{const value=Math.floor(Number(qty.value));row.qty=Number.isFinite(value)?Math.min(MAX_RECEIPT_QTY,Math.max(1,value)):1;resetPendingReceipt(mode);persist();setView(mode);});
-    override.addEventListener("change",()=>{
-      if(override.value.trim()==="")row.override=null;
-      else {const value=Number(override.value);if(!Number.isFinite(value)||value<0){notify("Price must be zero or more.");return;}row.override=Math.round(value*100)/100;}
-      resetPendingReceipt(mode);persist();setView(mode);
-    });
-    remove.addEventListener("click",()=>{const cart=cartFor(mode);cart.splice(cart.findIndex(x=>x.id===line.item.id),1);resetPendingReceipt(mode);persist();setView(mode);});
-    tbody.append(tr);
-  });
-  table.append(tbody);scroll.append(table);holder.append(scroll);
-  holder.append(node("p","hint","Custom price is optional and applies only to this order, not to the workbook."));
-}
-async function completeOrder(mode,fundSource="shop") {
-  if (orderPosting) return;
-  if(fundSource!=="shop"&&fundSource!=="personal")return;
-  if(fundSource==="personal"&&!personalCheckoutSupported){notify("Personal checkout requires the updated Cloudflare Worker.");return;}
-  const lockedFunding=state.pendingReceiptFunding[mode] || "shop";
-  if(state.pendingReceiptIds[mode] && lockedFunding!==fundSource){
-    notify(`This cart already has a pending ${lockedFunding} checkout. Retry that button first, or change the cart to start a new order.`);
-    return;
-  }
-  const summary = cartMetrics(mode);
-  if (!summary.lines.length) { notify("Add items before completing an order."); return; }
-  if(summary.lines.some(l=>!canTransact(l.item,mode))){notify('A product is no longer available for this transaction. Refresh the cart.');return;}
-  if (summary.lines.length > RECEIPT_LIMIT) { notify(`Receipts support up to ${RECEIPT_LIMIT} different items. Split the order.`); return; }
-  if (summary.lines.some(l => !Number.isInteger(l.qty) || l.qty < 1 || l.qty > MAX_RECEIPT_QTY || !Number.isFinite(l.unit) || l.unit < 0 || l.unit > MAX_RECEIPT_PRICE)) {
-    notify("Set a valid quantity and price for every item before completing."); return;
-  }
-  if (!receiptEndpoint) { notify("Discord isn't connected. Set the Worker URL in site/config.js."); return; }
-  const personal=fundSource==="personal";
-  const operator=IcyAuth.currentUser()?.name || "Staff";
-  const fundsText=personal
-    ? (mode==="pawn" ? `Customer's payment goes personally to ${operator}.` : `${operator} pays from their own money.`)
-    : (mode==="pawn" ? "Customer's payment goes to the Pawn Shop." : "The Pawn Shop pays the customer.");
-  const stockText=mode==="pawn" ? "Shared stock will decrease." : "Shared stock will increase.";
-  if (!confirm(`${personal?"PERSONAL":"SHOP"} CHECKOUT — ${mode==="pawn"?"SALE":"PURCHASE"}\n\n${fundsText}\n${stockText}\nTotal: ${currency(summary.total)}\n\nComplete and send the Discord receipt?`)) return;
-
-  const buttons=[document.getElementById("complete-order"),document.getElementById("complete-personal")];
-  orderPosting = true;
-  buttons.forEach(b=>{if(b)b.disabled=true;});
-  const activeButton=document.getElementById(personal?"complete-personal":"complete-order");
-  activeButton.textContent = "Sending receipt…";
-  state.pendingReceiptIds[mode] ||= crypto.randomUUID();
-  state.pendingReceiptFunding[mode]=fundSource;
-  persist();
-  const payload = {
-    kind: mode,
-    fundSource,
-    orderId: state.pendingReceiptIds[mode],
-    items: summary.lines.map(l => ({id:l.item.id, name: l.item.displayName, qty: l.qty, unitPrice: Math.round(l.unit * 100) / 100})),
-    clientTotal: Math.round(summary.total * 100) / 100
-  };
-  try {
-    const response = await fetch(receiptEndpoint, {
-      method: "POST",
-      headers: {"Content-Type": "application/json", ...IcyAuth.headers()},
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(15000)
-    });
-    let result = {};
-    try { result = await response.json(); } catch {}
-    if(response.status===401){IcyAuth.expired();throw new Error('Your session expired. Sign in again.');}
-    if (!response.ok || !result.ok) throw new Error(result.error || `Server returned ${response.status}`);
-    // Stock updates and Discord posting are reported separately by the Worker.
-    const cart = cartFor(mode);
-    cart.length = 0;
-    resetPendingReceipt(mode);
-    persist();
-    setView(mode);
-    if(result.stockUpdated && IcyAuth.isAdmin()){try{await loadRemoteStock();}catch{}}
-    notify(result.discordPosted ? `${personal?"Personal":"Shop"} checkout complete! Receipt sent; shared stock updated.` :
-      `${personal?"Personal":"Shop"} checkout completed${result.stockUpdated?" and shared stock updated":""}, but Discord was not confirmed. Check the channel.`);
-  } catch (error) {
-    notify(`Receipt not confirmed: ${error.message || "Connection failed"}. Cart kept.`);
-    // If the network drops after Discord accepted the receipt, checking the
-    // channel before retrying avoids a possible duplicate.
-    buttons.forEach(b=>{if(b)b.disabled=(b.id==="complete-personal"?!personalCheckoutSupported:!receiptEndpoint);});
-    activeButton.textContent = personal ? "♙ Personal Checkout" : "✓ Shop Checkout";
-  } finally {
-    orderPosting = false;
-  }
-}
-
-async function copyReceipt(mode) {
-  const sum=cartMetrics(mode);
-  if(!sum.lines.length){notify("Add items before copying an order.");return;}
-  const rows=sum.lines.map(l=>`${l.item.displayName} × ${l.qty} @ ${currency(l.unit)} = ${currency(l.total)}`);
-  const message=`ICY ROSE EXCHANGE — ${mode==="pawn"?"SALE":"BUYING ORDER"}\n${rows.join("\n")}\n\n${mode==="pawn"?"TOTAL TO CHARGE":"TOTAL TO PAY"}: ${currency(sum.total)}\nPrepared by: ${IcyAuth.currentUser()?.name||'Staff'}`;
-  try {await navigator.clipboard.writeText(message);notify("Order copied to clipboard");} catch {notify("Clipboard access unavailable here. Use HTTPS / GitHub Pages.");}
-}
-function renderCash() {
-  const cash=state.cash;
-  const stackValue=cash.stackValue??data.cash.stackValue;
-  const rollValue=cash.rollValue??data.cash.rollValue;
-  const stackQty=cash.stackQty??0;
-  const rollQty=cash.rollQty??0;
-  const a=stackValue*stackQty,b=rollValue*rollQty;
-  APP.innerHTML=heading(VIEWS.cash)+`<div class="metrics">${metric("TOTAL CASH",currency(a+b),"Stacks + Rolls")}${metric("Total stacks",String(stackQty),"Counted stacks")}${metric("Total rolls",String(rollQty),"Counted rolls")}</div>
-    <div class="cash-layout">
-      <section class="card cash-card"><div class="cash-icon">▤</div><h2>Stacks</h2><p>Enter the value of one Stack and how many you have.</p><div class="cash-fields"><div><label class="form-label" for="stacks-value">Value per Stack</label><input class="input" id="stacks-value" type="number" min="0" step="0.01" value="${stackValue}"></div><div><label class="form-label" for="stacks-qty">Stacks held</label><input class="input" id="stacks-qty" type="number" min="0" step="1" value="${stackQty}"></div></div><div class="cash-result"><span>STACKS VALUE</span><strong id="stacks-total">${currency(a)}</strong></div></section>
-      <section class="card cash-card"><div class="cash-icon">＄</div><h2>Rolls</h2><p>Rolls can have a completely different value from Stacks.</p><div class="cash-fields"><div><label class="form-label" for="rolls-value">Value per Roll</label><input class="input" id="rolls-value" type="number" min="0" step="0.01" value="${rollValue}"></div><div><label class="form-label" for="rolls-qty">Rolls held</label><input class="input" id="rolls-qty" type="number" min="0" step="1" value="${rollQty}"></div></div><div class="cash-result"><span>ROLLS VALUE</span><strong id="rolls-total">${currency(b)}</strong></div></section>
-    </div><div class="cash-grand"><div><span>GRAND TOTAL CASH</span><div class="hint">Your counts are saved in this browser.</div></div><strong id="cash-grand">${currency(a+b)}</strong></div><p class="hint" style="margin-top:17px">Default Stack and Roll values come from the Cash Calculator tab in your workbook. You can change them here without altering the source Excel file.</p>`;
-  const inputs={stackValue:document.getElementById("stacks-value"),stackQty:document.getElementById("stacks-qty"),rollValue:document.getElementById("rolls-value"),rollQty:document.getElementById("rolls-qty")};
-  Object.values(inputs).forEach(i=>i.addEventListener("input",()=>{
-    for(const [key,inp] of Object.entries(inputs)){const val=Number(inp.value);state.cash[key]=Number.isFinite(val)?Math.max(0,val):0;}
-    const x=state.cash.stackValue*state.cash.stackQty,y=state.cash.rollValue*state.cash.rollQty;
-    document.getElementById("stacks-total").textContent=currency(x);
-    document.getElementById("rolls-total").textContent=currency(y);
-    document.getElementById("cash-grand").textContent=currency(x+y);
-    const cards=APP.querySelectorAll(".metric strong");cards[0].textContent=currency(x+y);cards[1].textContent=state.cash.stackQty;cards[2].textContent=state.cash.rollQty;
-    persist();
+function getProductionDraft(product){
+  const ingredients=[...document.querySelectorAll("#ingredient-rows tr")].map(tr=>({
+    name:tr.querySelector(".ingredient-name").value.trim(),
+    quantity:Number(tr.querySelector(".ingredient-qty").value||0),
+    unitCost:Number(tr.querySelector(".ingredient-cost").value||0)
   }));
+  const made=Number($("made-count").value||0);
+  const totalCents=ingredients.reduce((sum,l)=>sum+currencyCents(l.quantity*l.unitCost),0);
+  return {product,ingredients,made,batchLabel:$("batch-label").value.trim(),notes:$("batch-notes").value.trim(),totalCents};
 }
-function renderPrices() {
-  const filters=["All","Normal Bench","Heist Bench","Recycle Center","Materials"];
-  const itemCount=data.items.length, materialCount=data.materials.length;
-  APP.innerHTML=heading(VIEWS.prices)+`<section class="metrics">${metric("Finished items",itemCount,"All benches")}${metric("Materials",materialCount,"Fixed buy prices supported")}${metric("Total catalogue",itemCount+materialCount,"Updated from Excel")}</section>
-    <section class="card"><div class="card-header"><div><h2 class="card-title">Full price list</h2><p class="card-subtitle">Sell prices and customer buying offers in one place.</p></div><span class="tag">${itemCount+materialCount} entries</span></div>
-    <div class="card-body"><div class="price-search-row"><input class="input" id="price-search" placeholder="Search by item or material name…" type="search" aria-label="Search prices"/></div><div id="filterbar" class="filterbar"></div><div class="table-scroll"><table class="data-table price-table"><thead><tr><th>Item / material</th><th>Category</th><th>Sell price</th><th>Buy price</th><th>Quick add</th></tr></thead><tbody id="price-body"></tbody></table></div><p class="hint" id="price-result-count"></p></div></section>`;
-  document.getElementById("price-search").value=state.priceSearch;
-  document.getElementById("price-search").addEventListener("input",e=>{state.priceSearch=e.target.value;drawPriceTable();});
-  const filterbar=document.getElementById("filterbar");
-  filters.forEach(f=>{
-    const button=node("button","filter"+(state.priceFilter===f?" active":""),f==="Normal Bench"?"Normal":f==="Heist Bench"?"Heist":f==="Recycle Center"?"Recycling":f);
-    button.type="button";button.addEventListener("click",()=>{state.priceFilter=f;filterbar.querySelectorAll(".filter").forEach(b=>b.classList.remove("active"));button.classList.add("active");drawPriceTable();});filterbar.append(button);
+function updateProductionPreview(){
+  const trs=[...document.querySelectorAll("#ingredient-rows tr")];
+  let cents=0;
+  for(const tr of trs){const qty=Number(tr.querySelector(".ingredient-qty").value||0),cost=Number(tr.querySelector(".ingredient-cost").value||0);const subtotal=Number.isFinite(qty*cost)?Math.max(0,currencyCents(qty*cost)):0;cents+=subtotal;tr.querySelector(".line-total").textContent=money(subtotal/100);}
+  const made=Math.max(0,Number($("made-count")?.value||0));
+  $("summary-made").textContent=count(made);
+  $("summary-total-cost").textContent=money(cents/100);
+  $("summary-unit-cost").textContent=made>0?money((cents/100)/made):"—";
+}
+function checkProduction(p){
+  if(!Number.isInteger(p.made)||p.made<1||p.made>1000000)throw Error("Enter a valid number of items made (at least 1).");
+  const required=CFG.recipes?.[p.product]?.ingredients?.length||0;
+  if(p.ingredients.length!==required)throw Error("The recipe ingredient list does not match its configuration.");
+  let positive=false;
+  for(const item of p.ingredients){
+    if(!item.name||item.name.length>55)throw Error("Every ingredient needs a name (55 characters maximum).");
+    if(!Number.isFinite(item.quantity)||item.quantity<0||item.quantity>1000000)throw Error("Ingredient amounts must be zero or more.");
+    if(!Number.isFinite(item.unitCost)||item.unitCost<0||item.unitCost>1000000000)throw Error("Ingredient unit costs must be zero or more.");
+    if(item.quantity>0)positive=true;
+  }
+  if(!positive)throw Error("Enter the amount used for at least one ingredient.");
+  if(!Number.isSafeInteger(p.totalCents)||p.totalCents>100000000000000)throw Error("The calculated total is too large.");
+}
+async function send(path,payload,key){
+  if(S.busy)return;
+  if(!S.connected){toast("Connect the Cloudflare Worker before posting to Discord.","error");return;}
+  const actor=safeName();if(!actor)return;
+  S.busy=true;
+  const buttons=[...document.querySelectorAll(".submit-area .button")];
+  buttons.forEach(b=>{b.disabled=true;});
+  try{
+    const result=await request(path,{method:"POST",body:JSON.stringify({...payload,actor,id:refFor(key,path==="/api/payment"?"PC":"MO")})});
+    clearRef(key);
+    if(result.recorded){toast(result.discordPosted?"Report saved and sent to Discord. ✓":"Report saved, but Discord delivery failed. Check the webhook settings.",result.discordPosted?"success":"error");}
+    else toast("Report submitted.","success");
+    try{await refreshState();}catch(e){console.warn(e);}
+    if(path==="/api/production")renderProduction(payload.product);
+    else if(path==="/api/withdrawal")renderWithdrawal();
+    else if(path==="/api/payment"){S.currentPaymentRef="";renderPayment();}
+  }catch(e){toast(`Not confirmed: ${e.message}. Check report history before retrying.`,"error");}
+  finally{S.busy=false;buttons.forEach(b=>{b.disabled=false;});}
+}
+async function submitProduction(product){
+  const draft=getProductionDraft(product);try{checkProduction(draft);}catch(e){toast(e.message,"error");return;}
+  const actor=safeName();if(!actor)return;
+  if(!confirm(`Post ${PRODUCT_LABELS[product]} production to Discord?\n\nReported by: ${actor}\nMade: ${count(draft.made)}\nSpent: ${money(draft.totalCents/100)}\nCost each: ${money(draft.totalCents/100/draft.made)}\n\nThis will increase reported ${PRODUCT_LABELS[product]} stock.`))return;
+  await send("/api/production",{product,made:draft.made,ingredients:draft.ingredients,batchLabel:draft.batchLabel,notes:draft.notes,clientTotal:draft.totalCents/100},`prod-${product}`);
+}
+function renderWithdrawal(){
+  APP.innerHTML=title("Stock taken out","Log Weed or Molly taken to sell or for use. Record who took it, the quantity, and whether any money has been paid.","STOCK / MOVEMENT REPORT")+offlineNotice()+`
+  <div class="form-layout"><section class="card card-pad">
+    <h2 class="panel-title">1. What was taken?</h2><p class="panel-desc">Select the product and what is happening to it.</p>
+    <div class="choice-buttons" id="withdraw-product"><button type="button" class="choice-button active" data-product="weed"><span>❖</span><div><strong>Weed</strong><small>Record a stock movement</small></div></button><button type="button" class="choice-button" data-product="molly"><span>◇</span><div><strong>Molly</strong><small>Record a stock movement</small></div></button></div>
+    <div class="sep"></div>
+    <h2 class="panel-title">2. Why is it leaving?</h2><div class="choice-buttons" id="withdraw-action"><button type="button" class="choice-button active" data-action="sell"><span>↗</span><div><strong>Taking to sell</strong><small>Track money and payment</small></div></button><button type="button" class="choice-button" data-action="use"><span>◉</span><div><strong>For use</strong><small>Usage report, no payment</small></div></button></div>
+    <div class="sep"></div>
+    <h2 class="panel-title">3. Stock details</h2>
+    <div class="form-grid"><div class="form-group"><label class="form-label" for="withdraw-qty">Quantity taken out</label><input class="form-input" type="number" id="withdraw-qty" step="1" min="1" max="1000000" placeholder="e.g. 25" /></div><div class="form-group"><label class="form-label" for="withdraw-destination">Recipient / destination (optional)</label><input class="form-input" id="withdraw-destination" maxlength="75" placeholder="Who or where it's going" /></div></div>
+    <div id="sale-section"><div class="form-grid" style="margin-top:18px"><div class="form-group"><label class="form-label" for="withdraw-unit-price">Sale price per item</label><input class="form-input" type="number" id="withdraw-unit-price" min="0" step="0.01" max="1000000000" value="0" /></div><div class="form-group"><label class="form-label">Payment status</label><div class="payment-toggle"><label><input type="radio" name="withdraw-pay" value="pending" checked /> Pending</label><label><input type="radio" name="withdraw-pay" value="paid" /> Paid</label><label><input type="radio" name="withdraw-pay" value="unpaid" /> Not paid</label></div></div></div></div>
+    <div class="form-group" style="margin-top:18px"><label class="form-label" for="withdraw-notes">Notes (optional)</label><textarea class="form-textarea" id="withdraw-notes" maxlength="400" placeholder="Sale details, who is responsible, anything to follow up…"></textarea></div>
+    <p class="form-hint">A stock withdrawal is recorded immediately. <strong>Sale payment status can be confirmed later</strong> using its reference number.</p>
+  </section>
+  <aside class="card summary-card"><div class="summary-header"><span>STOCK MOVEMENT</span><strong id="withdraw-summary-title">Weed / Taking to sell</strong></div><div class="summary-content">
+    <div class="summary-line"><span>Quantity out</span><strong id="withdraw-summary-qty">0</strong></div><div class="summary-line"><span>Reported stock left</span><strong id="withdraw-summary-left">${count(S.state.totals.weed)}</strong></div><div class="summary-line"><span>Payment</span><strong id="withdraw-summary-payment">Pending</strong></div>
+    <div class="summary-total"><span>EXPECTED SALE TOTAL</span><strong id="withdraw-summary-price">${money(0)}</strong></div>
+    <p class="summary-note">The amount taken out will be deducted from the shared reported stock. A copy is sent to the group's Discord channel.</p>
+    <div class="submit-area"><button type="button" class="button full" id="submit-withdrawal">↗ Post stock report to Discord</button>${identityNote()}</div>
+  </div></aside></div>`;
+  document.querySelectorAll("#withdraw-product button").forEach(b=>b.addEventListener("click",()=>{
+    document.querySelectorAll("#withdraw-product button").forEach(x=>x.classList.toggle("active",x===b));updateWithdrawalPreview();
+  }));
+  document.querySelectorAll("#withdraw-action button").forEach(b=>b.addEventListener("click",()=>{
+    document.querySelectorAll("#withdraw-action button").forEach(x=>x.classList.toggle("active",x===b));updateWithdrawalPreview();
+  }));
+  for(const inp of [$("withdraw-qty"),$("withdraw-unit-price"),...document.querySelectorAll('input[name="withdraw-pay"]')])inp.addEventListener("input",updateWithdrawalPreview);
+  $("submit-withdrawal").addEventListener("click",submitWithdrawal);
+  updateWithdrawalPreview();
+}
+function getWithdrawalDraft(){
+  const product=document.querySelector("#withdraw-product .active")?.dataset.product || "weed";
+  const action=document.querySelector("#withdraw-action .active")?.dataset.action || "sell";
+  const qty=Number($("withdraw-qty").value||0),unitPrice=Number($("withdraw-unit-price").value||0);
+  const paymentStatus=action==="sell"?(document.querySelector('input[name="withdraw-pay"]:checked')?.value||"pending"):"na";
+  return {product,action,quantity:qty,unitPrice:action==="sell"?unitPrice:0,paymentStatus,destination:$("withdraw-destination").value.trim(),notes:$("withdraw-notes").value.trim()};
+}
+function updateWithdrawalPreview(){
+  const p=getWithdrawalDraft();
+  $("sale-section").hidden=p.action!=="sell";
+  $("withdraw-summary-title").textContent=`${PRODUCT_LABELS[p.product]} / ${p.action==="sell"?"Taking to sell":"For use"}`;
+  $("withdraw-summary-qty").textContent=count(p.quantity);
+  $("withdraw-summary-left").textContent=count((S.state.totals?.[p.product]||0)-Math.max(0,p.quantity));
+  $("withdraw-summary-payment").textContent=p.paymentStatus==="na"?"N/A":p.paymentStatus==="unpaid"?"Not paid":p.paymentStatus.charAt(0).toUpperCase()+p.paymentStatus.slice(1);
+  $("withdraw-summary-price").textContent=p.action==="sell"?money(Math.max(0,p.quantity*p.unitPrice)):"—";
+}
+async function submitWithdrawal(){
+  const d=getWithdrawalDraft();
+  if(!Number.isInteger(d.quantity)||d.quantity<1||d.quantity>1000000){toast("Enter the number of items taken out (at least 1).","error");return;}
+  if(d.action==="sell"&&(!Number.isFinite(d.unitPrice)||d.unitPrice<0||d.unitPrice>1000000000)){toast("Enter a valid sale price per item.","error");return;}
+  const actor=safeName();if(!actor)return;
+  const sale=d.action==="sell";
+  if(!confirm(`Post stock withdrawal to Discord?\n\n${actor} took ${count(d.quantity)} ${PRODUCT_LABELS[d.product]} items ${sale?"to sell":"for use"}.\n${sale?`Expected amount: ${money(d.quantity*d.unitPrice)}\nPayment: ${d.paymentStatus}`:"No payment required"}\n\nThis will decrease reported stock.`))return;
+  await send("/api/withdrawal",d,"withdrawal");
+}
+function renderPayment(){
+  const candidates=(S.state.reports||[]).filter(r=>r.type==="withdrawal"&&r.action==="sell").slice(0,6);
+  APP.innerHTML=title("Confirm a payment","Use a stock withdrawal reference to tell Discord whether the money was paid or remains unpaid. Confirmations are self-reported.","ACCOUNTS / PAYMENT CONFIRMATION")+offlineNotice()+`
+  <div class="form-layout"><section class="card card-pad">
+    <h2 class="panel-title">Confirm a recorded sale</h2><p class="panel-desc">Every stock-out report has a reference (for example, MO-20261211-ABC123). Enter that reference so the payment is linked to the right transaction.</p>
+    <div class="form-group"><label class="form-label" for="payment-ref">Original stock report reference</label><input class="form-input mono" id="payment-ref" autocomplete="off" placeholder="MO-YYYYMMDD-XXXXXX" maxlength="40" value="${escapeHTML(S.currentPaymentRef)}" /></div>
+    <div class="form-group"><label class="form-label">What is the payment status?</label><div class="payment-toggle"><label><input type="radio" name="payment-status" value="paid" checked /> ✓ Paid</label><label><input type="radio" name="payment-status" value="unpaid" /> ✕ Not paid</label></div></div>
+    <div class="form-grid" style="margin-top:18px"><div class="form-group"><label class="form-label" for="payment-amount">Amount paid (optional)</label><input class="form-input" id="payment-amount" type="number" step="0.01" min="0" max="1000000000000" placeholder="e.g. 12500" /></div><div class="form-group"><label class="form-label" for="payment-note">Confirmed for / by (optional)</label><input class="form-input" id="payment-note" maxlength="100" placeholder="e.g. Paid to treasury" /></div></div>
+    <div class="form-group" style="margin-top:18px"><label class="form-label" for="payment-notes">Additional notes (optional)</label><textarea class="form-textarea" id="payment-notes" maxlength="400" placeholder="Transfer details, reason it remains unpaid, or follow-up…"></textarea></div>
+    <div class="notice" style="margin-top:20px"><strong>No password is required.</strong> Anyone with access to the site can submit or update a payment status under the name they type. A Discord report is not proof that money was actually transferred.</div>
+  </section>
+  <aside class="card summary-card"><div class="summary-header"><span>PAYMENT RECORD</span><strong>Linked confirmation</strong></div><div class="summary-content"><p class="summary-note">This posts a new Discord message referencing the original stock report, and updates its displayed payment status in the shared history.</p><div class="summary-line"><span>Current selection</span><strong id="payment-preview-status">Paid</strong></div><div class="summary-line"><span>Payment reference</span><strong id="payment-preview-ref">—</strong></div><div class="submit-area"><button type="button" class="button full" id="submit-payment">✓ Post payment confirmation</button>${identityNote()}</div><div class="sep"></div><h3 class="panel-title" style="font-size:14px">Recent sales</h3><div class="report-list">${candidates.length?candidates.map(r=>`<div class="report-row"><div><strong>${escapeHTML(PRODUCT_LABELS[r.product])} · ${count(r.quantity)} out</strong><small>${escapeHTML(r.actor)} ${pill(r.paymentStatus)}</small></div><button class="small-link" type="button" data-fill-ref="${escapeHTML(r.id)}">Use ref ↗</button></div>`).join(""):`<div class="empty">No sales logged yet.</div>`}</div></div></aside>
+  </div>`;
+  $("payment-ref").addEventListener("input",updatePaymentPreview);
+  document.querySelectorAll('input[name="payment-status"]').forEach(i=>i.addEventListener("input",updatePaymentPreview));
+  $("submit-payment").addEventListener("click",submitPayment);
+  updatePaymentPreview();
+}
+function updatePaymentPreview(){
+  $("payment-preview-status").textContent=document.querySelector('input[name="payment-status"]:checked')?.value==="paid"?"Paid":"Not paid";
+  $("payment-preview-ref").textContent=$("payment-ref").value.trim()||"—";
+}
+async function submitPayment(){
+  const ref=$("payment-ref").value.trim().toUpperCase();
+  if(!/^MO-\d{8}-[A-Z2-9]{6}$/.test(ref)){toast("Enter a valid stock withdrawal reference beginning with MO-.","error");return;}
+  const paymentStatus=document.querySelector('input[name="payment-status"]:checked')?.value||"paid";
+  const paidInput=$("payment-amount").value.trim();
+  const amountPaid=paidInput===""?null:Number(paidInput);
+  if(amountPaid!==null&&(!Number.isFinite(amountPaid)||amountPaid<0||amountPaid>1000000000000)){toast("Enter a valid payment amount.","error");return;}
+  const actor=safeName();if(!actor)return;
+  if(!confirm(`Post payment confirmation?\n\nReference: ${ref}\nSubmitted by: ${actor}\nStatus: ${paymentStatus==="paid"?"PAID":"NOT PAID"}\n\nThe original sale record will be updated.`))return;
+  await send("/api/payment",{reportId:ref,paymentStatus,amountPaid,note:$("payment-note").value.trim(),notes:$("payment-notes").value.trim()},"payment");
+}
+function renderActivity(){
+  const reports=(S.state.reports||[]).filter(r=>S.filter==="all"||r.type===S.filter);
+  APP.innerHTML=title("Report history","A shared record of production, stock taken out and payment confirmations. Click any reference to copy it.","REPORTS / SHARED RECORDS")+offlineNotice()+`
+    <section class="card card-pad"><div class="history-tools"><div><h2 class="panel-title">Latest reports</h2><p class="panel-desc" style="margin-bottom:0">${S.connected?`Showing the latest ${S.state.reports.length} recorded entries.`:"Connect Cloudflare to load live reports."}</p></div><div class="form-actions"><select class="form-select" id="history-filter" aria-label="Filter report type" style="width:170px"><option value="all" ${S.filter==="all"?"selected":""}>All report types</option><option value="production" ${S.filter==="production"?"selected":""}>Production</option><option value="withdrawal" ${S.filter==="withdrawal"?"selected":""}>Stock taken out</option><option value="payment" ${S.filter==="payment"?"selected":""}>Payments</option></select><button type="button" class="button button-quiet" id="history-refresh">↻ Refresh</button></div></div>
+    <div class="history-table-wrap"><table class="history-table"><thead><tr><th>DATE / TIME</th><th>REPORT</th><th>SUBMITTED BY</th><th>QUANTITY / TOTAL</th><th>PAYMENT</th><th>REFERENCE</th></tr></thead><tbody>${reports.length?reports.map(r=>`<tr><td><small>${formatDate(r.createdAt)}</small></td><td><strong>${escapeHTML(labelReport(r))}</strong></td><td>${escapeHTML(r.actor)}</td><td>${r.type==="payment"?(r.amountPaidCents===null?"—":money(r.amountPaidCents/100)):`${count(r.quantity)} units${r.type==="production"?" · "+money(r.totalCents/100):r.action==="sell"?" · "+money(r.totalCents/100):""}`}</td><td>${pill(r.paymentStatus)}${r.type==="withdrawal"&&r.action==="sell"?` <button class="small-link" data-confirm-ref="${escapeHTML(r.id)}" type="button">Confirm</button>`:""}</td><td><button class="small-link ref" type="button" data-copy="${escapeHTML(r.id)}">${escapeHTML(r.id)} ⧉</button></td></tr>`).join(""):`<tr><td colspan="6" class="empty">No matching reports yet.</td></tr>`}</tbody></table></div></section>`;
+  $("history-filter").addEventListener("change",e=>{S.filter=e.target.value;renderActivity();});
+  $("history-refresh").addEventListener("click",async()=>{try{await refreshState();toast("Report history refreshed.","success");}catch(e){toast(e.message,"error");}renderActivity();});
+}
+async function request(path,options={}){
+  if(!baseUrl)throw Error("Worker URL hasn't been set in site/config.js");
+  const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),19000);
+  try{
+    const res=await fetch(baseUrl+path,{...options,cache:"no-store",headers:{"Content-Type":"application/json",...(options.headers||{})},signal:controller.signal});
+    let body;try{body=await res.json();}catch{body={};}
+    if(!res.ok||body.ok===false)throw Error(body.error||`Server returned ${res.status}`);
+    return body;
+  }catch(e){if(e.name==="AbortError")throw Error("Request timed out");throw e;}finally{clearTimeout(timer);}
+}
+async function connect(){
+  if(!baseUrl){STATUS.classList.add("is-offline");STATUS.querySelector("span:last-child").textContent="Setup needed";return;}
+  try{
+    const health=await request("/api/health");
+    S.connected=health.ok===true&&health.database===true&&health.discord===true;
+    STATUS.classList.toggle("is-online",S.connected);STATUS.classList.toggle("is-offline",!S.connected);
+    STATUS.querySelector("span:last-child").textContent=S.connected?"DISCORD CONNECTED":"SETUP INCOMPLETE";
+  }catch(e){S.connected=false;STATUS.classList.add("is-offline");STATUS.querySelector("span:last-child").textContent="DISCONNECTED";console.warn("Worker connection failed",e);}
+}
+async function refreshState(){if(!S.connected)return;const response=await request("/api/state");S.state={totals:response.totals||{meth:0,weed:0,molly:0},reports:response.reports||[],pending:response.pending||0};if(["dashboard","activity"].includes(S.view))open(S.view);}
+function closeMenu(){const sidebar=$("sidebar");sidebar.classList.remove("open");$("mobile-shade").hidden=true;$("menu-toggle").setAttribute("aria-expanded","false");}
+function init(){
+  NAME_INPUT.value=S.name;
+  NAME_INPUT.addEventListener("input",e=>{S.name=e.target.value.slice(0,50);saveLocal();document.querySelectorAll(".identity-name").forEach(n=>n.textContent=S.name.trim()||"the name you type at the top");});
+  document.querySelectorAll(".nav-item[data-view]").forEach(b=>b.addEventListener("click",()=>open(b.dataset.view)));
+  APP.addEventListener("click",async e=>{
+    const go=e.target.closest("[data-go]");if(go){open(go.dataset.go);return;}
+    const fill=e.target.closest("[data-fill-ref]");if(fill){$("payment-ref").value=fill.dataset.fillRef;updatePaymentPreview();toast("Sale reference added to the payment form.");return;}
+    const confirmRef=e.target.closest("[data-confirm-ref]");if(confirmRef){S.currentPaymentRef=confirmRef.dataset.confirmRef;open("payment");return;}
+    const copy=e.target.closest("[data-copy]");if(copy){try{await navigator.clipboard.writeText(copy.dataset.copy);toast("Report reference copied.","success");}catch{toast("Clipboard permission unavailable.","error");}return;}
   });
-  drawPriceTable();
-}
-function drawPriceTable() {
-  const target=document.getElementById("price-body");if(!target)return;
-  target.replaceChildren();
-  const query=state.priceSearch.toLocaleLowerCase().trim();
-  const listed=catalogue.filter(p=>(state.priceFilter==="All"||state.priceFilter===p.group) && (!query||`${p.name} ${p.displayName} ${p.group}`.toLowerCase().includes(query)));
-  for(const p of listed){
-    const tr=node("tr");
-    const item=node("td");item.append(node("span","product-name",p.displayName));if(p.displayName!==p.name)item.append(node("span","product-sub",`Workbook: ${p.name}`));tr.append(item);
-    const group=node("td");group.append(node("span","badge-group "+(p.type==="material"?"material":p.group==="Heist Bench"?"heist":""),p.group));tr.append(group);
-    tr.append(node("td",p.canSell===false?'amount-warning':'money money-ice',p.canSell===false?'Not selling':currency(p.shopPrice)),node("td",p.canBuy===false?'amount-warning':p.buyPrice===null?'amount-warning':'money money-rose',p.canBuy===false?'Not buying':currency(p.buyPrice)));
-    const buttons=node("td");const actions=node("div","table-actions");
-    const addSale=node("button","small-action","Sell +");addSale.type="button";addSale.disabled=p.canSell===false;addSale.title=addSale.disabled?'Not offered for sale':'';addSale.addEventListener("click",()=>addItem("pawn",p.id));
-    const addBuy=node("button","small-action pink","Buy +");addBuy.type="button";addBuy.disabled=p.canBuy===false;addBuy.title=addBuy.disabled?'Not accepting purchases':'';addBuy.addEventListener("click",()=>addItem("buying",p.id));
-    actions.append(addSale,addBuy);buttons.append(actions);tr.append(buttons);target.append(tr);
-  }
-  if(!listed.length){const row=node("tr");const td=node("td","empty-state","No matching products found.");td.colSpan=5;row.append(td);target.append(row);}
-  document.getElementById("price-result-count").textContent=`Showing ${listed.length} of ${catalogue.length} entries · Missing prices display as “Not set”`;
-}
-
-async function refreshCatalogue(render=false){
-  let edits=[];
-  if(remoteBase){
-    const response=await fetch(remoteBase+'/catalogue/changes',{cache:'no-store',headers:IcyAuth.headers()});
-    if(response.status===401){IcyAuth.expired();return;}
-    if(response.ok){const result=await response.json();edits=result.edits||[];}
-    else if(response.status!==404)throw Error('Live catalogue could not be loaded. Please check Cloudflare.');
-  }
-  data=window.IcyCatalogue.apply(workbookData,edits);
-  lastCatalogueFetch = Date.now();
-  catalogue=[...data.items,...data.materials];
-  lookup=new Map(catalogue.map(x=>[x.id,x]));
-  state.pawnCart=state.pawnCart.filter(x=>canTransact(lookup.get(x.id),'pawn'));
-  state.buyingCart=state.buyingCart.filter(x=>canTransact(lookup.get(x.id),'buying'));
-  state.bulkDraft=state.bulkDraft.filter(x=>!!lookup.get(x.id) && lookup.get(x.id).canSell!==false);
-  persist();
-  if(render)setView(currentView);
-}
-async function init() {
-  try {
-    await IcyAuth.start();
-    document.querySelectorAll('.nav-item').forEach(b=>{if(!IcyAuth.isAdmin()&&!['pawn','buying'].includes(b.dataset.view))b.hidden=true;});
-    IcyAuth.attachHeader();
-    if(!IcyAuth.isAdmin()){const hint=document.querySelector('.sidebar-footer p');if(hint)hint.textContent='Complete customer sales and buying orders using your signed-in account.';}
-    const res=await fetch("data/prices.json",{cache:"no-store"});
-    if(!res.ok)throw new Error(`HTTP ${res.status}`);
-    workbookData=await res.json();
-    data=window.IcyCatalogue.apply(workbookData,[]);
-    catalogue=[...data.items,...data.materials];
-    lookup=new Map(catalogue.map(x=>[x.id,x]));
-    try{await refreshCatalogue();}catch(error){console.warn("Live pricing unavailable; showing Excel prices",error);notify("Live price updates temporarily unavailable — showing Excel prices.");}
-    state.pawnCart=state.pawnCart.filter(x=>canTransact(lookup.get(x.id),'pawn'));
-    state.buyingCart=state.buyingCart.filter(x=>canTransact(lookup.get(x.id),'buying'));
-    state.bulkDraft=state.bulkDraft.filter(x=>!!lookup.get(x.id) && lookup.get(x.id).canSell!==false);
-    persist();
-    const updated=new Date(data.generatedAt);
-    document.getElementById("data-updated").textContent=`Data refreshed ${updated.toLocaleDateString("en-GB",{day:"numeric",month:"short",year:"numeric"})}`;
-    document.querySelectorAll("[data-view]").forEach(button=>button.addEventListener("click",()=>setView(button.dataset.view)));
-    setView(currentView);
-    void checkPersonalCheckoutSupport();
-    // When another staff member edits prices, refresh on the next tab focus.
-    window.addEventListener('focus',()=>{
-      if(Date.now()-lastCatalogueFetch>30000)refreshCatalogue(true).catch(()=>{});
-    });
-  } catch(err) {
-    APP.replaceChildren(el(`<section class="card"><div class="card-body"><h1>Couldn't load the price data</h1><p class="hint">Start a local web server or deploy the project to GitHub Pages. File:// opening won't load the JSON file in some browsers.</p><p class="hint">Details: ${String(err.message||err).replace(/[<>]/g,"")}</p></div></section>`));
-  }
+  $("menu-toggle").addEventListener("click",()=>{const x=$("sidebar").classList.toggle("open");$("mobile-shade").hidden=!x;$("menu-toggle").setAttribute("aria-expanded",String(x));});
+  $("mobile-shade").addEventListener("click",closeMenu);
+  open("dashboard");
+  void(async()=>{await connect();try{await refreshState();}catch(e){console.warn("Could not load report history",e);}open(S.view);})();
 }
 init();

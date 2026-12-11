@@ -1,61 +1,63 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="theme-color" content="#0b1018" />
-    <meta name="description" content="Icy Rose Exchange — shop sales, bulk crafting orders, shared inventory, cash counts, and current prices." />
-    <title>Icy Rose Exchange | Shop Dashboard</title>
-    <link rel="icon" href="assets/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="styles.css?v=personal-20261125" />
-    <script src="config.js" defer></script>
-    <script src="auth.js?v=personal-20261125" defer></script>
-    <script src="catalogue.js" defer></script>
-    <script src="operations.js" defer></script>
-    <script src="admin.js" defer></script>
-    <script src="users.js" defer></script>
-    <script src="app.js?v=personal-20261125" defer></script>
-  </head>
-  <body>
-    <div class="app-shell">
-      <aside class="sidebar" aria-label="Main navigation">
-        <div class="brand-area">
-          <img class="brand-logo" src="assets/icy-rose-logo.png" alt="Icy Rose Exchange" />
-          <div class="brand-caption"><span class="live-dot"></span> SHOP CONTROL PANEL</div>
-        </div>
-        <nav class="navigation" aria-label="Pages">
-          <button class="nav-item selected" data-view="pawn" type="button"><span class="nav-icon" aria-hidden="true">▣</span><span>Pawn Shop</span><span class="nav-arrow">›</span></button>
-          <button class="nav-item" data-view="buying" type="button"><span class="nav-icon" aria-hidden="true">⇄</span><span>Buying Calculator</span><span class="nav-arrow">›</span></button>
-          <button class="nav-item" data-view="bulk" type="button"><span class="nav-icon" aria-hidden="true">▤</span><span>Bulk Orders</span><span class="nav-arrow">›</span></button>
-          <button class="nav-item" data-view="inventory" type="button"><span class="nav-icon" aria-hidden="true">◫</span><span>Inventory</span><span class="nav-arrow">›</span></button>
-          <button class="nav-item" data-view="cash" type="button"><span class="nav-icon" aria-hidden="true">＄</span><span>Cash Calculator</span><span class="nav-arrow">›</span></button>
-          <button class="nav-item" data-view="prices" type="button"><span class="nav-icon" aria-hidden="true">≡</span><span>Items & Prices</span><span class="nav-arrow">›</span></button>
-          <button class="nav-item" data-view="admin" type="button"><span class="nav-icon" aria-hidden="true">⚙</span><span>Manage Items</span><span class="nav-arrow">›</span></button>
-          <button class="nav-item" data-view="users" type="button"><span class="nav-icon" aria-hidden="true">♙</span><span>Manage Staff</span><span class="nav-arrow">›</span></button>
-        </nav>
-        <div class="sidebar-footer">
-          <div class="source-pill"><span class="live-dot"></span> EXCEL-POWERED PRICES</div>
-          <p>Edit prices in Manage Items, or upload a new workbook to GitHub.</p>
-          <span id="data-updated">Loading prices…</span>
-        </div>
-      </aside>
-      <div class="main-wrap">
-        <header class="topbar">
-          <div class="topbar-left"><span class="topbar-label">ICY ROSE EXCHANGE</span><span class="topbar-sep">/</span><span id="current-section">Pawn Shop</span></div>
-          <span class="topbar-status"><span class="live-dot"></span> PRICE LIST ACTIVE</span>
-        </header>
-        <main id="app" tabindex="-1">
-          <div class="loading-view"><span class="loading-ring"></span><p>Loading your shop data…</p></div>
-        </main>
-        <footer class="main-footer">ICY ROSE EXCHANGE <span>•</span> Powered by your Excel workbook <span>•</span> Prices per unit in $</footer>
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#08070b" />
+  <meta name="description" content="Midnight Order — RP operations reporting desk, calculators and Discord records." />
+  <title>Midnight Order | Operations Desk</title>
+  <link rel="icon" type="image/webp" href="assets/midnight-order-logo.webp" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;500;600;700&family=DM+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css?v=midnight-20261211" />
+  <script src="config.js?v=midnight-20261211" defer></script>
+  <script src="app.js?v=midnight-20261211" defer></script>
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar" id="sidebar" aria-label="Primary navigation">
+      <div class="brand-block">
+        <img src="assets/midnight-order-logo.webp" alt="Midnight Order clock and wordmark" class="sidebar-logo" />
+        <div class="brand-rule"></div>
+        <div class="brand-small">THE OPERATIONS DESK <span>•</span> ROLEPLAY</div>
       </div>
-    </div>
-    <div id="toast" class="toast" role="status" aria-live="polite"></div>
-    <div id="auth-screen" class="auth-screen" hidden>
-      <div class="auth-layout">
-        <div class="auth-brand"><img src="assets/icy-rose-logo.png" alt="Icy Rose Exchange" /><p>YOUR SHOP. YOUR TEAM. ONE ACCOUNT EACH.</p></div>
-        <section id="auth-panel" class="auth-panel" aria-label="Staff sign in"></section>
+      <nav class="nav" id="nav">
+        <div class="nav-label">COMMAND CENTRE</div>
+        <button class="nav-item selected" data-view="dashboard" type="button"><span class="nav-icon">◈</span><span>Overview</span></button>
+        <div class="nav-label">PRODUCTION</div>
+        <button class="nav-item" data-view="meth" type="button"><span class="nav-icon">◧</span><span>Meth</span><span class="nav-tag">5</span></button>
+        <button class="nav-item" data-view="weed" type="button"><span class="nav-icon">❖</span><span>Weed</span><span class="nav-tag">2</span></button>
+        <button class="nav-item" data-view="molly" type="button"><span class="nav-icon">◇</span><span>Molly</span><span class="nav-tag">3</span></button>
+        <div class="nav-label">STOCK &amp; ACCOUNTS</div>
+        <button class="nav-item" data-view="withdrawal" type="button"><span class="nav-icon">↗</span><span>Stock taken out</span></button>
+        <button class="nav-item" data-view="payment" type="button"><span class="nav-icon">✓</span><span>Confirm a payment</span></button>
+        <button class="nav-item" data-view="activity" type="button"><span class="nav-icon">▤</span><span>Report history</span></button>
+      </nav>
+      <div class="sidebar-bottom">
+        <div class="sidebar-glyph">M<span>O</span></div>
+        <p>EVERY MOVE. EVERY NUMBER.<br>ON THE RECORD.</p>
+        <span class="sidebar-caption">MIDNIGHT ORDER / RP ONLY</span>
       </div>
+    </aside>
+    <div class="main-col">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button type="button" id="menu-toggle" class="icon-button menu-toggle" aria-label="Toggle menu" aria-expanded="false">☰</button>
+          <div class="breadcrumb">MIDNIGHT ORDER <span>/</span> <strong id="breadcrumb-name">OVERVIEW</strong></div>
+        </div>
+        <div class="topbar-right">
+          <div class="connection-status" id="connection-status"><span class="status-light"></span><span>Checking Discord link</span></div>
+          <label class="identity-field" for="rp-name"><span>YOUR RP NAME</span><input id="rp-name" maxlength="50" placeholder="Type your name" autocomplete="nickname" aria-label="Your roleplay name for Discord reports" /></label>
+        </div>
+      </header>
+      <main id="app" tabindex="-1" aria-live="off">
+        <div class="loading"><div class="loading-ring"></div>Opening the operations desk…</div>
+      </main>
+      <footer class="footer"><span>MIDNIGHT ORDER</span><span>✦</span><span>ROLEPLAY OPERATIONS</span><span class="footer-right">Entries use the name typed above · no login required</span></footer>
     </div>
-  </body>
+  </div>
+  <div class="mobile-shade" id="mobile-shade" hidden></div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+</body>
 </html>
