@@ -5,7 +5,7 @@
 window.MIDNIGHT_CONFIG = {
   workerUrl: "https://icy-rose-receipts.gamingnacho1-0d4.workers.dev",
   currency: "$",
-  mollyBuyPrice: 100, // RP member pays the group $100 per pill (Molly SALE)
+  mollyBuyPrice: 100, // When a member BUYS Molly, $100 per pill is credited to the group when paid
   recipes: {
     meth: {
       title:"Meth", description:"5 ingredients • 12 bags per batch", yield:12, wage:100,
@@ -25,7 +25,9 @@ window.MIDNIGHT_CONFIG = {
       ]
     },
     coke: {
-      title:"Coke", description:"Powdered Milk + collected Brick • $500 per Coke run",yield:null,wage:500,
+      // Ingredient definitions here keep Powdered Milk and Brick on the Stock Inventory list.
+      // A Coke Run report does not consume these items automatically.
+      title:"Coke Run", description:"Record Coke collected • $500 per run • Powdered Milk tracked separately in stock",yield:null,wage:500,
       ingredients:[
         {sku:"ing:powdered_milk",name:"Powdered Milk",qty:1,cost:15},
         {sku:"ing:brick",name:"Brick (picked up)",qty:1,cost:0}
