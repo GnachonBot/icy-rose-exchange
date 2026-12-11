@@ -1,0 +1,65 @@
+name: Install Midnight Order replacement
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/migrate-midnight.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: midnight-order-pages
+  cancel-in-progress: false
+
+jobs:
+  install-and-publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Check out existing Icy Rose repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: true
+
+      - name: Verify staged Midnight Order package
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat .midnight-migration/part* | base64 -d > /tmp/midnight-replacement.tar.xz
+          echo '2fe0b89514297c43aa76b955049ae814e6becced658b6833b742866cdcf644c5  /tmp/midnight-replacement.tar.xz' | sha256sum -c -
+          tar -tJf /tmp/midnight-replacement.tar.xz | grep -q '^site/index.html$'
+
+      - name: Replace legacy website with Midnight Order
+        shell: bash
+        run: |
+          set -euo pipefail
+          git rm -r -f site worker source scripts
+          tar -xJf /tmp/midnight-replacement.tar.xz
+          git rm -r -f .midnight-migration
+          git add -A
+          git diff --cached --check
+          node --check site/app.js
+          node --check worker/midnight-order-worker.mjs
+          test -s site/assets/midnight-order-logo.webp
+          grep -q 'Midnight Order' site/index.html
+          grep -q 'icy-rose-receipts.gamingnacho1-0d4.workers.dev' site/config.js
+          git config user.name 'Midnight Order Website Bot'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Replace Icy Rose website with Midnight Order RP reporting desk'
+          git push origin HEAD:main
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+      - name: Upload Midnight Order website
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - name: Publish Midnight Order
+        id: deployment
+        uses: actions/deploy-pages@v4
