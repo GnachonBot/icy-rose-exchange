@@ -350,6 +350,78 @@ async function mo2Payment(env,body,origin){
   const sent=await postDiscord(env,embed);await env.DB.prepare('UPDATE mo_events SET discord_status=? WHERE id=?').bind(sent?'posted':'failed',d.id).run();
   return json({ok:true,recorded:true,reportId:d.id,discordPosted:sent,bankDeltaCents:d.bankDelta},200,origin);
 }
+// Delete an RP test report and its linked confirmations atomically.
+// Stock and bank figures are sums, so removing the underlying event and its stock moves
+// recomputes totals without a second reversal transaction. A zero-value audit event
+// remains to identify who deleted it, and Discord receives a removal receipt.
+async function mo4DeleteReport(env,body,origin){
+  const deletionId=mo2NewId(body.id),actor=name(body.actor);
+  const requested=ref(body.reportId,String(body.reportId||'').startsWith('PC-')?'PC':'MO');
+  const reason=mo2Text(body.reason,180,'Deletion reason',true);
+  assert(body.confirm==='DELETE','Type DELETE to confirm report removal');
+  const already=await mo2Existing(env,deletionId);if(already)return mo2Duplicate(already,deletionId,origin);
+  let row=await env.DB.prepare('SELECT * FROM mo_events WHERE id=?').bind(requested).first();
+  let scope='event';
+  if(row){
+    assert(row.action!=='deleted','Deletion audit records cannot be removed',409);
+    if(row.kind==='payment'&&row.related_id){
+      const parent=await env.DB.prepare('SELECT * FROM mo_events WHERE id=?').bind(row.related_id).first();
+      if(parent&&parent.action!=='deleted')row=parent;
+    }
+  }else{
+    row=await env.DB.prepare('SELECT * FROM reports WHERE id=?').bind(requested).first();
+    scope='legacy';
+    if(row?.type==='payment'&&row.related_id){
+      const parent=await env.DB.prepare('SELECT * FROM reports WHERE id=?').bind(row.related_id).first();
+      if(parent)row=parent;
+    }
+    if(!row){
+      row=await env.DB.prepare('SELECT * FROM mo_d_collections WHERE id=?').bind(requested).first();
+      scope='d_collection';
+    }
+  }
+  assert(row,'Report was not found. Refresh report history.',404);
+  const relatedId=row.id;
+  const related=scope==='event'
+    ?(await env.DB.prepare("SELECT * FROM mo_events WHERE kind='payment' AND related_id=?").bind(relatedId).all()).results||[]
+    :scope==='legacy'?(await env.DB.prepare("SELECT * FROM reports WHERE type='payment' AND related_id=?").bind(relatedId).all()).results||[]:[];
+  const moves=scope==='event'?(await env.DB.prepare('SELECT sku,delta FROM mo_stock_moves WHERE event_id=?').bind(relatedId).all()).results||[]:[];
+  const oldBank=scope==='event'?(Number(row.bank_delta_cents)||0)+related.reduce((n,x)=>n+(Number(x.bank_delta_cents)||0),0):0;
+  const reverseMoves=scope==='event'?moves.map(x=>({sku:x.sku,delta:-Number(x.delta)})):scope==='legacy'&&Number(row.movement)?[{sku:'product:'+row.product,delta:-Number(row.movement)}]:[];
+  const oldType=scope==='event'?row.kind:scope==='legacy'?row.type:'D collection';
+  const details={id:deletionId,kind:'stock',actor,action:'deleted',relatedId,deletedKind:oldType,deletedScope:scope,deletedActor:row.actor,deletedAt:new Date().toISOString(),reason,deletedReport:row,linkedPayments:related,stockReversal:reverseMoves,bankReversalCents:-oldBank};
+  // An audit row is written first if and only if the target still exists. D1.batch is transactional.
+  const sourceTable=scope==='event'?'mo_events':scope==='legacy'?'reports':'mo_d_collections';
+  const insertAudit=MO2_EVENT_INSERT.replace('VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+    `SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM ${sourceTable} WHERE id=?)`);
+  const statements=[env.DB.prepare(insertAudit).bind(deletionId,'stock','',actor,'deleted',0,0,0,'na',relatedId,JSON.stringify(details),relatedId)];
+  if(scope==='event'){
+    statements.push(env.DB.prepare('DELETE FROM mo_stock_moves WHERE event_id=? OR event_id IN (SELECT id FROM mo_events WHERE kind=\'payment\' AND related_id=?)').bind(relatedId,relatedId));
+    statements.push(env.DB.prepare("DELETE FROM mo_events WHERE kind='payment' AND related_id=?").bind(relatedId));
+    statements.push(env.DB.prepare('DELETE FROM mo_events WHERE id=?').bind(relatedId));
+  }else if(scope==='legacy'){
+    statements.push(env.DB.prepare("DELETE FROM reports WHERE type='payment' AND related_id=?").bind(relatedId));
+    statements.push(env.DB.prepare('DELETE FROM reports WHERE id=?').bind(relatedId));
+  }else{
+    statements.push(env.DB.prepare('DELETE FROM mo_d_collections WHERE id=?').bind(relatedId));
+    // Do not resurrect an already-overdue reminder from an earlier deleted/old D timer.
+    statements.push(env.DB.prepare('UPDATE mo_d_collections SET reminded_at=? WHERE due_at<=? AND reminded_at IS NULL').bind(details.deletedAt,details.deletedAt));
+  }
+  let results;
+  try{results=await env.DB.batch(statements);}
+  catch(error){const old=await mo2Existing(env,deletionId);if(old)return mo2Duplicate(old,deletionId,origin);throw error;}
+  assert(results[0]?.meta?.changes===1,'This report was already removed. Refresh history.',409);
+  const msg=[`**Deleted reference:** ${relatedId}`,`**Type:** ${md(oldType)}`,`**Originally reported by:** ${md(row.actor)}`,
+    `**Deleted by:** ${md(actor)}`,`**Reason:** ${md(reason)}`,
+    `**Linked payment confirmations removed:** ${related.length}`,`**Bank effect removed:** ${mo2Signed(-oldBank)}`,
+    reverseMoves.length?'**Stock effects removed:** '+mo2StockDescription(reverseMoves):'**Stock effects removed:** none',
+    'The original record was removed from the active ledger; this deletion audit remains. Earlier Discord receipts are not deleted.'].join('\n');
+  const audit={id:deletionId,actor,relatedId,notes:reason};
+  const embed=mo2Receipt('REPORT DELETED',audit,'Stock and bank recalculated','',msg);
+  const sent=await postDiscord(env,embed);
+  await env.DB.prepare('UPDATE mo_events SET discord_status=? WHERE id=?').bind(sent?'posted':'failed',deletionId).run();
+  return json({ok:true,deleted:true,recorded:true,reportId:deletionId,deletedReportId:relatedId,linkedPaymentsDeleted:related.length,bankDeltaCents:-oldBank,discordPosted:sent},200,origin);
+}
 async function mo2State(env,origin){
   const [sum,oldS,stats,history]=await Promise.all([
     env.DB.prepare('SELECT sku,COALESCE(SUM(delta),0) AS qty FROM mo_stock_moves GROUP BY sku').all(),
@@ -370,7 +442,7 @@ async function mo2State(env,origin){
   const collections=(dRows.results||[]).map(x=>({id:x.id,actor:x.actor,collectedAt:x.collected_at,dueAt:x.due_at,remindedAt:x.reminded_at,discordPosted:x.discord_status==='posted'}));
   for(const x of collections)entries.push({id:x.id,kind:'d_collection',product:'',actor:x.actor,action:'collected',quantity:0,amountCents:0,bankDeltaCents:0,paymentStatus:'na',relatedId:null,details:{dueAt:x.dueAt,remindedAt:x.remindedAt},discordPosted:x.discordPosted,createdAt:x.collectedAt});
   entries.sort((a,b)=>String(b.createdAt).localeCompare(String(a.createdAt))||String(b.id).localeCompare(String(a.id)));
-  return json({ok:true,version:4,dCollection:collections[0]||null,dCollections:collections,stock,bank:{balanceCents:Number(stats?.balance)||0,inCents:Number(stats?.income)||0,outCents:Number(stats?.spent)||0,owedCents:Number(stats?.owed)||0,receivableCents:Number(stats?.receivable)||0},events:entries,legacy:legacy.results||[],settings:{methWagePerBatchCents:10000,mollyWagePerBatchCents:10000,cokeWagePerRunCents:50000,mollySalePerPillCents:10000}},200,origin);
+  return json({ok:true,version:5,dCollection:collections[0]||null,dCollections:collections,stock,bank:{balanceCents:Number(stats?.balance)||0,inCents:Number(stats?.income)||0,outCents:Number(stats?.spent)||0,owedCents:Number(stats?.owed)||0,receivableCents:Number(stats?.receivable)||0},events:entries,legacy:legacy.results||[],settings:{methWagePerBatchCents:10000,mollyWagePerBatchCents:10000,cokeWagePerRunCents:50000,mollySalePerPillCents:10000}},200,origin);
 }
 
 
@@ -436,7 +508,7 @@ export default {
     if(!allowed||origin!==allowed)return json({ok:false,error:"Origin is not allowed. Configure ALLOWED_ORIGIN to the GitHub Pages website's origin."},403);
     if(request.method==="OPTIONS")return new Response(null,{status:204,headers:corsHeaders(origin)});
     const routes={"/api/health":"GET","/api/state":"GET","/api/production":"POST","/api/withdrawal":"POST","/api/payment":"POST",
-      "/api/v2/state":"GET","/api/v2/production":"POST","/api/v2/supplies":"POST","/api/v2/molly-buy":"POST","/api/v2/withdrawal":"POST","/api/v2/payment":"POST","/api/v2/bank":"POST","/api/v2/stock":"POST","/api/v2/d-collect":"POST"};
+      "/api/v2/state":"GET","/api/v2/production":"POST","/api/v2/supplies":"POST","/api/v2/molly-buy":"POST","/api/v2/withdrawal":"POST","/api/v2/payment":"POST","/api/v2/bank":"POST","/api/v2/stock":"POST","/api/v2/d-collect":"POST","/api/v2/delete":"POST"};
     if(!routes[path])return json({ok:false,error:"Route not found"},404,origin);
     if(request.method!==routes[path])return json({ok:false,error:"Method not allowed"},405,origin);
     if(path==="/api/health")return json({ok:true,database:!!env.DB,discord:!!env.DISCORD_WEBHOOK_URL},200,origin);
@@ -454,6 +526,7 @@ export default {
       if(path==="/api/v2/bank")return await mo2Bank(env,body,origin);
       if(path==="/api/v2/stock")return await mo2Stock(env,body,origin);
       if(path==="/api/v2/d-collect")return await mo3CollectD(env,body,origin);
+      if(path==="/api/v2/delete")return await mo4DeleteReport(env,body,origin);
       if(path==="/api/production")return await handleProduction(env,body,origin);
       if(path==="/api/withdrawal")return await handleWithdrawal(env,body,origin);
       if(path==="/api/payment")return await handlePayment(env,body,origin);
