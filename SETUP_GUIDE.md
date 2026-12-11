@@ -2,6 +2,20 @@
 
 **Existing website:** https://gnachonbot.github.io/midnight-order/
 
+## V4 update: Buy Molly, Coke Run and exact bank balance
+
+The website changes are ready on GitHub. **You must deploy the current `worker/midnight-order-worker.mjs` to your existing Cloudflare Worker** for the new Coke Run and bank adjustment to work. The website checks for Worker version 4 to avoid posting the wrong kind of receipt.
+
+- **Buy Molly:** A member buys Molly from the group. Select **Paid** (credits the joint bank immediately) or **Not Paid** (money owed to the group). Shared Molly stock decreases. The reporting history still identifies these as sales. No price changes: $100 per pill.
+- **Coke Run:** Enter the amount of Coke returned. One Coke Run earns **$500 in pending crew pay** and adds the entered Coke to finished stock. There are no ingredient cost fields on the Coke Run form.
+- **Powdered Milk:** Stays at **$15** in **Stock Inventory** and **Buy Ingredients** (alongside collected Brick at $0), but is **not automatically consumed** by Coke Run. Adjust ingredient stock separately when necessary.
+- **Stock Out / Sell:** Hidden from navigation and unavailable from the page selector. Historical records and backend data stay preserved.
+- **Set Exact Bank Balance:** Open **Joint Bank**, choose **Set exact bank balance**, enter the final total and a reason. A confirmation shows the old, new and difference. The Worker records only the adjustment, posts the receipt to Discord, and preserves all old transactions. A stale page is rejected; refresh and retry.
+- **Existing D collection reminders:** Unchanged. Keep the current D1 tables, Discord webhook and Cron Trigger. **No additional SQL is needed for V4** if the preceding version was already set up.
+
+**Security:** No login is used. Anyone with access to the website can submit an exact balance adjustment under a typed RP name. Check the Discord change log against your in-game bank.
+
+
 This update reuses the **same Cloudflare Worker**, **same D1 database**, **same Discord webhook secret**, and **same GitHub Pages repository**. No login is introduced.
 
 ## Important — GitHub Pages alone is not enough
