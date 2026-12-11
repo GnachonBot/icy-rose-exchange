@@ -172,7 +172,7 @@ async function state(env,origin){
 }
 // v2 public RP ledger: cash is an accounting *record*, not a bank integration.
 const MO2_PRODUCTS = {meth:'Meth',weed:'Weed',molly:'Molly',coke:'Coke'};
-const MO2_WAGES = {meth:10000,molly:10000,weed:0,coke:0}; // cents per batch
+const MO2_WAGES = {meth:10000,molly:10000,weed:0,coke:50000}; // Coke is $500 per run/report; others per batch
 const MO2_FIXED_YIELD = {meth:12,molly:10};
 const MO2_MOLLY_BUY_CENTS = 10000; // $100 per pill
 const MO2_RECIPES = {
@@ -246,7 +246,7 @@ async function mo2Production(env,body,origin){
   if(MO2_FIXED_YIELD[p])assert(made===batches*MO2_FIXED_YIELD[p],`Each ${MO2_PRODUCTS[p]} batch produces ${MO2_FIXED_YIELD[p]} items`);
   const {items,total}=mo2Rows(body.ingredients,MO2_RECIPES[p]);
   assert(items.length===MO2_RECIPES[p].length,'The complete recipe is required');
-  const wage=MO2_WAGES[p]*batches;
+  const wage=p==='coke'?MO2_WAGES.coke:MO2_WAGES[p]*batches;
   const d={id:mo2NewId(body.id),kind:'production',actor:name(body.actor),product:p,batches,made,quantity:made,items,totalCents:total,amountCents:wage,bankDelta:0,status:wage?'pending':'na',notes:mo2Text(body.notes,400,'Notes'),batchLabel:mo2Text(body.batchLabel,65,'Batch label')};
   const moves=[...items.map(x=>({sku:x.sku,delta:-x.quantity})),{sku:'product:'+p,delta:made}];
   const desc=`${mo2ItemLines(items)}\n\n**Batches:** ${batches} • **Made:** ${made}\n**Ingredient value:** ${mo2Money(total)} • **Cost/item:** ${mo2Money(Math.round(total/made))}\n**Work payment owed:** ${mo2Money(wage)} (not yet deducted from bank)`;
@@ -261,14 +261,15 @@ async function mo2Supplies(env,body,origin){
   return mo2Commit(env,d,moves,embed,origin);
 }
 async function mo2MollyBuy(env,body,origin){
+  // This is a SALE of existing group stock to a member, not buying stock from the member.
+  assert(!Object.prototype.hasOwnProperty.call(body,'addStock'),'This is now a Molly sale. Refresh the website to use the updated form.');
   const quantity=integer(body.quantity,'Molly pill quantity'),status=mo2Status(body.paymentStatus);
-  const addStock=body.addStock===true;
   const total=quantity*MO2_MOLLY_BUY_CENTS;
-  assert(total<=MO2_MAX_COST,'Molly purchase value too large');
-  const d={id:mo2NewId(body.id),kind:'molly_buy',actor:name(body.actor),product:'molly',quantity,unitCents:MO2_MOLLY_BUY_CENTS,amountCents:total,bankDelta:status==='paid'?-total:0,status,addStock,source:mo2Text(body.source,80,'Purchased from'),notes:mo2Text(body.notes,400,'Notes')};
-  const moves=addStock?[{sku:'product:molly',delta:quantity}]:[];
-  const desc=`**${quantity} Molly pills × $100 = ${mo2Money(total)}**\n${addStock?'New stock was added.':'Stock was ALREADY logged as a production batch — no stock added again.'}\n${d.source?'**Purchased from:** '+md(d.source):''}`;
-  return mo2Commit(env,d,moves,mo2Receipt('MOLLY BUY-IN • $100 EACH',d,status.toUpperCase()+' '+(d.bankDelta?mo2Signed(d.bankDelta):'• money owed'),mo2StockDescription(moves),desc),origin);
+  assert(total<=MO2_MAX_COST,'Molly sale value too large');
+  const d={id:mo2NewId(body.id),kind:'molly_buy',actor:name(body.actor),product:'molly',action:'sale',quantity,unitCents:MO2_MOLLY_BUY_CENTS,amountCents:total,bankDelta:status==='paid'?total:0,status,source:mo2Text(body.source,80,'Sold to'),notes:mo2Text(body.notes,400,'Notes')};
+  const moves=[{sku:'product:molly',delta:-quantity}];
+  const desc=`**${quantity} Molly pills × $100 = ${mo2Money(total)}**\nSold FROM shared group stock to a member.\n${d.source?'**Member buying:** '+md(d.source):''}\n${status==='paid'?'**Payment received and added to the joint bank.**':'**Payment still owed to the group.**'}`;
+  return mo2Commit(env,d,moves,mo2Receipt('MOLLY SOLD TO MEMBER • $100 EACH',d,status.toUpperCase()+' '+(d.bankDelta?mo2Signed(d.bankDelta):'• money owed TO group'),mo2StockDescription(moves),desc),origin);
 }
 async function mo2Withdrawal(env,body,origin){
   const p=mo2Product(body.product),action=body.action;
@@ -306,7 +307,7 @@ async function mo2Payment(env,body,origin){
   assert(target.kind!=='withdrawal'||target.action==='sell','Only sales can have payment confirmations');
   assert(Number(target.amount_cents)>0,'The referenced report has no payment due');
   assert(target.payment_status!=='na','This report does not require payment');
-  const sign=target.kind==='withdrawal'?1:-1;
+  const sign=(target.kind==='withdrawal'||(target.kind==='molly_buy'&&target.action==='sale'))?1:-1;
   const previous=target.payment_status==='paid'?sign*Number(target.amount_cents):0;
   const next=d.status==='paid'?sign*Number(target.amount_cents):0;
   d.bankDelta=next-previous;d.amountCents=Number(target.amount_cents);d.action='confirm';d.product=target.product||'';
@@ -325,8 +326,8 @@ async function mo2State(env,origin){
     env.DB.prepare(`SELECT COALESCE(SUM(bank_delta_cents),0) AS balance,
       COALESCE(SUM(CASE WHEN bank_delta_cents>0 THEN bank_delta_cents ELSE 0 END),0) AS income,
       COALESCE(SUM(CASE WHEN bank_delta_cents<0 THEN -bank_delta_cents ELSE 0 END),0) AS spent,
-      COALESCE(SUM(CASE WHEN kind IN ('supplies','molly_buy','production') AND payment_status IN ('pending','unpaid') THEN amount_cents ELSE 0 END),0) AS owed,
-      COALESCE(SUM(CASE WHEN kind='withdrawal' AND action='sell' AND payment_status IN ('pending','unpaid') THEN amount_cents ELSE 0 END),0) AS receivable
+      COALESCE(SUM(CASE WHEN (kind IN ('supplies','production') OR (kind='molly_buy' AND action<>'sale')) AND payment_status IN ('pending','unpaid') THEN amount_cents ELSE 0 END),0) AS owed,
+      COALESCE(SUM(CASE WHEN ((kind='withdrawal' AND action='sell') OR (kind='molly_buy' AND action='sale')) AND payment_status IN ('pending','unpaid') THEN amount_cents ELSE 0 END),0) AS receivable
       FROM mo_events`).first(),
     env.DB.prepare('SELECT id,kind,product,actor,action,quantity,amount_cents,bank_delta_cents,payment_status,related_id,details_json,discord_status,created_at FROM mo_events ORDER BY created_at DESC,id DESC LIMIT 200').all()
   ]);
@@ -334,7 +335,65 @@ async function mo2State(env,origin){
   for(const row of oldS.results||[]){const sku='product:'+row.product;stock[sku]=(stock[sku]||0)+(Number(row.qty)||0);}
   const entries=(history.results||[]).map(r=>({id:r.id,kind:r.kind,product:r.product,actor:r.actor,action:r.action,quantity:r.quantity,amountCents:r.amount_cents,bankDeltaCents:r.bank_delta_cents,paymentStatus:r.payment_status,relatedId:r.related_id,details:JSON.parse(r.details_json||'{}'),discordPosted:r.discord_status==='posted',createdAt:r.created_at}));
   const legacy=await env.DB.prepare('SELECT id,type,product,actor,action,quantity,movement,total_cents,payment_status,related_id,created_at FROM reports ORDER BY created_at DESC LIMIT 50').all();
-  return json({ok:true,version:2,stock,bank:{balanceCents:Number(stats?.balance)||0,inCents:Number(stats?.income)||0,outCents:Number(stats?.spent)||0,owedCents:Number(stats?.owed)||0,receivableCents:Number(stats?.receivable)||0},events:entries,legacy:legacy.results||[],settings:{methWagePerBatchCents:10000,mollyWagePerBatchCents:10000,mollyBuyPerPillCents:10000}},200,origin);
+  const dRows=await env.DB.prepare('SELECT id,actor,collected_at,due_at,reminded_at,discord_status FROM mo_d_collections ORDER BY collected_at DESC,id DESC LIMIT 50').all();
+  const collections=(dRows.results||[]).map(x=>({id:x.id,actor:x.actor,collectedAt:x.collected_at,dueAt:x.due_at,remindedAt:x.reminded_at,discordPosted:x.discord_status==='posted'}));
+  for(const x of collections)entries.push({id:x.id,kind:'d_collection',product:'',actor:x.actor,action:'collected',quantity:0,amountCents:0,bankDeltaCents:0,paymentStatus:'na',relatedId:null,details:{dueAt:x.dueAt,remindedAt:x.remindedAt},discordPosted:x.discordPosted,createdAt:x.collectedAt});
+  entries.sort((a,b)=>String(b.createdAt).localeCompare(String(a.createdAt))||String(b.id).localeCompare(String(a.id)));
+  return json({ok:true,version:3,dCollection:collections[0]||null,dCollections:collections,stock,bank:{balanceCents:Number(stats?.balance)||0,inCents:Number(stats?.income)||0,outCents:Number(stats?.spent)||0,owedCents:Number(stats?.owed)||0,receivableCents:Number(stats?.receivable)||0},events:entries,legacy:legacy.results||[],settings:{methWagePerBatchCents:10000,mollyWagePerBatchCents:10000,cokeWagePerRunCents:50000,mollySalePerPillCents:10000}},200,origin);
+}
+
+
+/* Midnight Order D-collection reminders — public self-reported collection, Cloudflare Cron delivery.
+   A collection immediately alerts Discord and sets the next due time to 5 hours later.
+   A scheduled trigger checks each minute and posts ONE due reminder for the latest collection.
+   Collection history is kept in the independent mo_d_collections table. */
+const MO3_D_PERIOD_MS=5*60*60*1000;
+async function mo3CollectD(env,body,origin){
+  const id=mo2NewId(body.id),collector=name(body.actor),notes=mo2Text(body.notes,300,'Collection notes');
+  const old=await env.DB.prepare('SELECT id,discord_status,due_at FROM mo_d_collections WHERE id=?').bind(id).first();
+  if(old)return json({ok:true,alreadyProcessed:true,recorded:true,reportId:id,discordPosted:old.discord_status==='posted',nextDueAt:old.due_at},200,origin);
+  const collectedAt=new Date().toISOString(),dueAt=new Date(Date.now()+MO3_D_PERIOD_MS).toISOString();
+  try{
+    await env.DB.prepare('INSERT INTO mo_d_collections(id,actor,collected_at,due_at,notes) VALUES(?,?,?,?,?)').bind(id,collector,collectedAt,dueAt,notes).run();
+  }catch(e){
+    const match=await env.DB.prepare('SELECT id,discord_status,due_at FROM mo_d_collections WHERE id=?').bind(id).first();
+    if(match)return json({ok:true,alreadyProcessed:true,recorded:true,reportId:id,discordPosted:match.discord_status==='posted',nextDueAt:match.due_at},200,origin);
+    throw e;
+  }
+  const embed=baseEmbed('📦 MIDNIGHT ORDER • D COLLECTED',0x9460B3,[
+    F('Collected by',md(collector),true),F('Collected at (UTC)',collectedAt,true),
+    F('Next collection DUE (UTC)',dueAt,true),F('Reference',id,true),
+    ...(notes?[F('Notes',md(notes))]:[])
+  ],'✅ D has been collected from the RP server. It fills again in **5 hours**. A further reminder will be posted in this Discord channel when the timer is due.');
+  const sent=await postDiscord(env,embed);
+  await env.DB.prepare('UPDATE mo_d_collections SET discord_status=? WHERE id=?').bind(sent?'posted':'failed',id).run();
+  return json({ok:true,recorded:true,reportId:id,discordPosted:sent,nextDueAt:dueAt},200,origin);
+}
+async function mo3SendDueReminders(env){
+  if(!env.DB||!env.DISCORD_WEBHOOK_URL)return;
+  const r=await env.DB.prepare('SELECT id,actor,collected_at,due_at,reminded_at FROM mo_d_collections ORDER BY collected_at DESC,id DESC LIMIT 1').first();
+  if(!r||r.reminded_at||Date.parse(r.due_at)>Date.now())return;
+  const now=new Date().toISOString(),stale=new Date(Date.now()-10*60*1000).toISOString();
+  const result=await env.DB.prepare(`UPDATE mo_d_collections SET reminder_claimed_at=?
+    WHERE id=? AND reminded_at IS NULL AND due_at<=?
+      AND (reminder_claimed_at IS NULL OR reminder_claimed_at<?)
+      AND id=(SELECT id FROM mo_d_collections ORDER BY collected_at DESC,id DESC LIMIT 1)`)
+    .bind(now,r.id,now,stale).run();
+  if(!result.meta?.changes)return;
+  try{
+    const latest=await env.DB.prepare('SELECT id FROM mo_d_collections ORDER BY collected_at DESC,id DESC LIMIT 1').first();
+    if(latest?.id!==r.id)return; // Someone already collected again; the old reminder is obsolete.
+    const embed=baseEmbed('⏰ MIDNIGHT ORDER • D COLLECTION DUE',0xE0A95D,[
+      F('Last collected by',md(r.actor),true),F('Last collection (UTC)',r.collected_at,true),
+      F('Collection deadline (UTC)',r.due_at,true),F('Original collection',r.id,true)
+    ],'⚠️ **5 HOURS HAVE PASSED — COLLECT D NOW.** The RP server is due for collection. Once collected, press **D Collected** on the Midnight Order website to restart the 5-hour timer.');
+    const sent=await postDiscord(env,embed);
+    if(sent)await env.DB.prepare('UPDATE mo_d_collections SET reminded_at=?,reminder_claimed_at=NULL WHERE id=?').bind(new Date().toISOString(),r.id).run();
+    else await env.DB.prepare('UPDATE mo_d_collections SET reminder_claimed_at=NULL WHERE id=?').bind(r.id).run();
+  }catch(e){
+    await env.DB.prepare('UPDATE mo_d_collections SET reminder_claimed_at=NULL WHERE id=?').bind(r.id).run();
+    throw e;
+  }
 }
 
 export default {
@@ -346,7 +405,7 @@ export default {
     if(!allowed||origin!==allowed)return json({ok:false,error:"Origin is not allowed. Configure ALLOWED_ORIGIN to the GitHub Pages website's origin."},403);
     if(request.method==="OPTIONS")return new Response(null,{status:204,headers:corsHeaders(origin)});
     const routes={"/api/health":"GET","/api/state":"GET","/api/production":"POST","/api/withdrawal":"POST","/api/payment":"POST",
-      "/api/v2/state":"GET","/api/v2/production":"POST","/api/v2/supplies":"POST","/api/v2/molly-buy":"POST","/api/v2/withdrawal":"POST","/api/v2/payment":"POST","/api/v2/bank":"POST","/api/v2/stock":"POST"};
+      "/api/v2/state":"GET","/api/v2/production":"POST","/api/v2/supplies":"POST","/api/v2/molly-buy":"POST","/api/v2/withdrawal":"POST","/api/v2/payment":"POST","/api/v2/bank":"POST","/api/v2/stock":"POST","/api/v2/d-collect":"POST"};
     if(!routes[path])return json({ok:false,error:"Route not found"},404,origin);
     if(request.method!==routes[path])return json({ok:false,error:"Method not allowed"},405,origin);
     if(path==="/api/health")return json({ok:true,database:!!env.DB,discord:!!env.DISCORD_WEBHOOK_URL},200,origin);
@@ -363,6 +422,7 @@ export default {
       if(path==="/api/v2/payment")return await mo2Payment(env,body,origin);
       if(path==="/api/v2/bank")return await mo2Bank(env,body,origin);
       if(path==="/api/v2/stock")return await mo2Stock(env,body,origin);
+      if(path==="/api/v2/d-collect")return await mo3CollectD(env,body,origin);
       if(path==="/api/production")return await handleProduction(env,body,origin);
       if(path==="/api/withdrawal")return await handleWithdrawal(env,body,origin);
       if(path==="/api/payment")return await handlePayment(env,body,origin);
@@ -372,5 +432,10 @@ export default {
       if(/no such table|D1_ERROR|SQLITE_ERROR/i.test(message))return json({ok:false,error:"Database setup incomplete. Run worker/schema.sql in Cloudflare D1."},503,origin);
       return json({ok:false,error:message.slice(0,210)},error.status||422,origin);
     }
+  },
+  async scheduled(controller,env,ctx){
+    const task=mo3SendDueReminders(env);
+    if(ctx?.waitUntil)ctx.waitUntil(task);
+    await task;
   }
 };
