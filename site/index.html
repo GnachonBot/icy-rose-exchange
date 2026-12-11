@@ -4,15 +4,15 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#08070b" />
-  <meta name="description" content="Midnight Order — RP operations reporting desk, calculators and Discord records." />
+  <meta name="description" content="Midnight Order — RP operations reporting desk, ingredient receipts, batch logging, stock and joint bank records." />
   <title>Midnight Order | Operations Desk</title>
   <link rel="icon" type="image/webp" href="assets/midnight-order-logo.webp" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;500;600;700&family=DM+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=midnight-20261211" />
-  <script src="config.js?v=midnight-20261211" defer></script>
-  <script src="app.js?v=midnight-20261211" defer></script>
+  <link rel="stylesheet" href="styles.css?v=ledger-20261211" />
+  <script src="config.js?v=ledger-20261211" defer></script>
+  <script src="app.js?v=ledger-20261211" defer></script>
 </head>
 <body>
   <div class="layout">
@@ -25,14 +25,20 @@
       <nav class="nav" id="nav">
         <div class="nav-label">COMMAND CENTRE</div>
         <button class="nav-item selected" data-view="dashboard" type="button"><span class="nav-icon">◈</span><span>Overview</span></button>
-        <div class="nav-label">PRODUCTION</div>
-        <button class="nav-item" data-view="meth" type="button"><span class="nav-icon">◧</span><span>Meth</span><span class="nav-tag">5</span></button>
-        <button class="nav-item" data-view="weed" type="button"><span class="nav-icon">❖</span><span>Weed</span><span class="nav-tag">2</span></button>
-        <button class="nav-item" data-view="molly" type="button"><span class="nav-icon">◇</span><span>Molly</span><span class="nav-tag">3</span></button>
-        <div class="nav-label">STOCK &amp; ACCOUNTS</div>
-        <button class="nav-item" data-view="withdrawal" type="button"><span class="nav-icon">↗</span><span>Stock taken out</span></button>
-        <button class="nav-item" data-view="payment" type="button"><span class="nav-icon">✓</span><span>Confirm a payment</span></button>
-        <button class="nav-item" data-view="activity" type="button"><span class="nav-icon">▤</span><span>Report history</span></button>
+        <div class="nav-label">BATCH PRODUCTION</div>
+        <button class="nav-item" data-view="meth" type="button"><span class="nav-icon">◧</span><span>Meth</span><span class="nav-tag">12</span></button>
+        <button class="nav-item" data-view="weed" type="button"><span class="nav-icon">❖</span><span>Weed</span></button>
+        <button class="nav-item" data-view="coke" type="button"><span class="nav-icon">◆</span><span>Coke</span></button>
+        <button class="nav-item" data-view="molly" type="button"><span class="nav-icon">◇</span><span>Molly</span><span class="nav-tag">10</span></button>
+        <div class="nav-label">SUPPLIES & STOCK</div>
+        <button class="nav-item" data-view="supplies" type="button"><span class="nav-icon">▤</span><span>Buy ingredients</span></button>
+        <button class="nav-item" data-view="mollybuy" type="button"><span class="nav-icon">◉</span><span>Buy Molly $100</span></button>
+        <button class="nav-item" data-view="withdrawal" type="button"><span class="nav-icon">↗</span><span>Stock out / Sell</span></button>
+        <button class="nav-item" data-view="stock" type="button"><span class="nav-icon">◫</span><span>Stock inventory</span></button>
+        <div class="nav-label">TREASURY & REPORTS</div>
+        <button class="nav-item" data-view="bank" type="button"><span class="nav-icon">＄</span><span>Joint bank</span></button>
+        <button class="nav-item" data-view="payment" type="button"><span class="nav-icon">✓</span><span>Pay / Confirm</span></button>
+        <button class="nav-item" data-view="activity" type="button"><span class="nav-icon">☷</span><span>Full report log</span></button>
       </nav>
       <div class="sidebar-bottom">
         <div class="sidebar-glyph">M<span>O</span></div>

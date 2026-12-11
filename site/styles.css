@@ -4,3 +4,18 @@
 @media(max-width:1040px){.layout{grid-template-columns:230px minmax(0,1fr)}.sidebar{padding:14px 9px}.topbar{padding:0 20px}.connection-status{display:none}.form-layout,.grid-two{grid-template-columns:1fr}.summary-card{position:static}.quick-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:780px){.layout{grid-template-columns:1fr}.sidebar{position:fixed;transform:translateX(-104%);transition:transform .2s;max-width:275px;width:82%;box-shadow:10px 0 36px #0007}.sidebar.open{transform:translateX(0)}.mobile-shade:not([hidden]){display:block;position:fixed;inset:0;background:#0009;z-index:25}.menu-toggle{display:inline-block}.topbar{height:72px;padding:0 16px}.breadcrumb{font-size:9px}.identity-field input{width:142px}.identity-field{min-width:142px}.topbar-right{gap:9px}#app{padding:24px 15px}.footer{padding:16px;gap:8px}.footer-right{display:none}.hero{grid-template-columns:1fr 130px;min-height:245px}.hero-copy{padding:25px 0 22px 22px}.hero h2{font-size:27px}.hero p{font-size:11px}.hero-logo{height:230px;align-self:center}.quick-grid{grid-template-columns:1fr 1fr}.page-heading h1{font-size:28px}}
 @media(max-width:500px){.hero{grid-template-columns:1fr}.hero-copy{padding:27px 24px}.hero-logo{position:absolute;right:-26px;bottom:-48px;height:210px;width:210px;opacity:.16;pointer-events:none}.kpis{gap:9px}.kpi{min-height:125px;padding:15px}.kpi strong{font-size:24px}.quick-grid{grid-template-columns:1fr}.quick-card{min-height:135px}.topbar{gap:10px}.breadcrumb{letter-spacing:.06em;font-size:8px}.breadcrumb span{margin:0 4px}.identity-field span{font-size:8px}.identity-field input{width:122px;min-height:34px}.identity-field{min-width:122px}.form-grid,.choice-buttons{grid-template-columns:1fr}.page-heading h1{font-size:26px}.footer{font-size:8px}.ingredient-table{min-width:510px}.card-pad{padding:17px}}
+
+/* MIDNIGHT ORDER — V2 STOCK & TREASURY */
+.positive{color:#90d6af!important;font-weight:750}
+.negative{color:#e9a3b4!important;font-weight:750}
+.payment-toggle.vertical{flex-direction:column;align-items:stretch}
+.payment-toggle.vertical label{width:100%}
+.form-input[readonly]{background:#21182a;color:#ded0e7;border-style:dashed}
+.ingredient-label{font-size:12px;white-space:nowrap;color:#ead9f5}
+.receipt-line select{min-width:155px}.receipt-line .r-qty,.receipt-line .r-cost{min-width:90px}
+.receipt-line .line-total{font-size:11px}
+.quick-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+.summary-card .submit-area .button{white-space:normal}
+.status-pill{white-space:nowrap}
+@media(max-width:950px){.quick-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:550px){.quick-grid{grid-template-columns:1fr}.receipt-line select{min-width:150px}}

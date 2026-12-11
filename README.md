@@ -1,11 +1,20 @@
-# Midnight Order RP Operations Desk
+# Midnight Order — RP Operations Ledger
 
-This repository replaces the Icy Rose Exchange website. The original site is preserved on the backup Git branch created during migration.
+Mobile-friendly GTA roleplay reporting dashboard using GitHub Pages + Cloudflare Worker + D1 SQLite + Discord webhook. No login. Everyone enters their RP name.
 
-**Live website:** https://gnachonbot.github.io/icy-rose-exchange/
+## Sections
 
-Production calculators for RP Meth (five ingredients), Weed (Water and Fertilizer), Molly (three ingredients); Weed/Molly withdrawals for selling or use; Discord payment confirmations; D1 report history; no account/login. The Midnight Order logo is used throughout.
+Meth, Weed, Coke and Molly production; ingredient purchasing receipts; Molly buy-ins at $100/pill; stock withdrawals; inventory adjustments; payment confirmations; live joint bank ledger; report history.
 
-The frontend is in `site/` and the Cloudflare Worker code is `worker/midnight-order-worker.mjs`. A Worker deployment and running `worker/schema.sql` in the existing Cloudflare D1 database are required before new Discord reporting works. The previous webhook secret and `DB` binding can be reused. **Never publish the Discord webhook URL in GitHub.**
+## Setup
 
-See `SETUP_GUIDE.md` for the two required Cloudflare updates.
+Read [SETUP_GUIDE.md](SETUP_GUIDE.md). The **public** `site/config.js` contains only the Worker URL, recipes and prices, never the Discord webhook secret. The Cloudflare secret remains `DISCORD_WEBHOOK_URL`. D1 binding remains `DB`, `ALLOWED_ORIGIN=https://gnachonbot.github.io`.
+
+Existing database records are retained. The V2 SQL adds `mo_events` and `mo_stock_moves`. The new bank starts from a manually recorded opening balance and counts new *settled* transactions only.
+
+## Local tests
+
+- `node --test tests/ledger.test.mjs` (Node 22+)
+- `python tests/browser_smoke.py` (Playwright + Chromium)
+
+All amounts and transfers are **fictional in-game records**; no real or in-game banking API is connected.

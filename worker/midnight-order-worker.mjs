@@ -170,6 +170,173 @@ async function state(env,origin){
   const reports=(list.results||[]).map(r=>({id:r.id,type:r.type,product:r.product,actor:r.actor,action:r.action,quantity:r.quantity,movement:r.movement,totalCents:r.total_cents,paymentStatus:r.payment_status,relatedId:r.related_id,amountPaidCents:r.amount_paid_cents,createdAt:r.created_at?.includes("T")?r.created_at:r.created_at?.replace(" ","T")+"Z",discordPosted:r.discord_status==="posted"}));
   return json({ok:true,totals,pending:Number(unpaid?.n)||0,reports},200,origin);
 }
+// v2 public RP ledger: cash is an accounting *record*, not a bank integration.
+const MO2_PRODUCTS = {meth:'Meth',weed:'Weed',molly:'Molly',coke:'Coke'};
+const MO2_WAGES = {meth:10000,molly:10000,weed:0,coke:0}; // cents per batch
+const MO2_FIXED_YIELD = {meth:12,molly:10};
+const MO2_MOLLY_BUY_CENTS = 10000; // $100 per pill
+const MO2_RECIPES = {
+  meth:['ing:preservative','ing:bulk_gelatin','ing:caffeine_pills','ing:baggie','ing:vacuum_seal'],
+  weed:['ing:water','ing:plant_nutrition'],
+  molly:['product:meth','ing:pill_bottle','product:coke'],
+  coke:['ing:powdered_milk','ing:brick']
+};
+const MO2_SKUS = new Set([...Object.values(MO2_RECIPES).flat(),'product:weed','product:molly']);
+const MO2_EVENT_INSERT = `INSERT INTO mo_events(id,kind,product,actor,action,quantity,amount_cents,bank_delta_cents,payment_status,related_id,details_json)
+VALUES(?,?,?,?,?,?,?,?,?,?,?)`;
+const MO2_STOCK_INSERT = 'INSERT INTO mo_stock_moves(event_id,sku,delta) VALUES(?,?,?)';
+const MO2_MAX_COST = 100000000000; // $1 billion cents
+function mo2Cents(value,label='Amount'){
+  assert(typeof value==='number'&&Number.isFinite(value)&&value>=0&&value<=MO2_MAX_COST/100,`${label} must be a non-negative amount`);
+  assert(Math.abs(value*100-Math.round(value*100))<0.0001,`${label} must use two decimal places or fewer`);
+  return Math.round(value*100);
+}
+function mo2Count(x,label='Quantity',allowZero=false){
+  assert(typeof x==='number'&&Number.isFinite(x)&&x>= (allowZero?0:0.001)&&x<=1000000,`Invalid ${label}`);
+  assert(Math.abs(x*1000-Math.round(x*1000))<0.00001,`${label} accepts at most 3 decimal places`);
+  return x;
+}
+function mo2Product(p){assert(p in MO2_PRODUCTS,'Choose Meth, Weed, Molly or Coke');return p;}
+function mo2Sku(s){assert(typeof s==='string'&&MO2_SKUS.has(s),'Unknown stock ingredient or product');return s;}
+function mo2Status(raw){assert(['paid','pending','unpaid'].includes(raw),'Choose paid, pending or unpaid');return raw;}
+function mo2Text(raw,max,label,required=false){return text(raw??'',max,label,{required});}
+function mo2Rows(raw,skus=null){
+  assert(Array.isArray(raw)&&raw.length>=1&&raw.length<=20,'Choose between 1 and 20 stock items');
+  const seen=new Set();let total=0;
+  const items=raw.map((o,i)=>{
+    assert(o&&typeof o==='object',`Invalid item ${i+1}`);
+    const sku=mo2Sku(o.sku);
+    assert(!skus||skus.includes(sku),`Ingredient ${sku} is not in this recipe`);
+    assert(!seen.has(sku),'An item appears twice');seen.add(sku);
+    const name=mo2Text(o.name,55,'item name',true);
+    const quantity=mo2Count(o.quantity,'Item quantity');
+    const unitCents=mo2Cents(o.unitCost,'Unit cost');
+    const lineCents=Math.round(quantity*unitCents);
+    assert(Number.isSafeInteger(lineCents),'Total is too large');total+=lineCents;
+    return {sku,name,quantity,unitCents,lineCents};
+  });
+  assert(total<=MO2_MAX_COST,'Total spending too large');
+  return {items,total};
+}
+function mo2NewId(raw){return ref(raw);}
+function mo2Money(n){return money(n);}
+function mo2Signed(n){return (n<0?'-':'+')+mo2Money(Math.abs(n));}
+function mo2Receipt(title,d,summary,stock='',details=''){
+  const fields=[F('Reported by',md(d.actor),true),F('Reference',d.id,true),F('Joint bank',summary,true)];
+  if(stock)fields.push(F('Stock change',stock));
+  if(d.relatedId)fields.push(F('Related report',d.relatedId));
+  if(d.notes)fields.push(F('Notes',md(d.notes)));
+  return baseEmbed('🌙 MIDNIGHT ORDER • '+title,0x9460B3,fields,details);
+}
+function mo2ItemLines(items){return items.map(x=>`• **${md(x.name)}** — ${x.quantity} × ${mo2Money(x.unitCents)} = **${mo2Money(x.lineCents)}**`).join('\n').slice(0,3800);}
+function mo2StockDescription(moves){return moves.map(x=>`${x.delta>0?'+':''}${x.delta} ${x.sku.replace(/^(ing|product):/,'')}`).join(' • ').slice(0,1024);}
+async function mo2Existing(env,id){return env.DB.prepare('SELECT id,discord_status FROM mo_events WHERE id=?').bind(id).first();}
+function mo2Duplicate(x,id,origin){return json({ok:true,recorded:true,reportId:id,alreadyProcessed:true,discordPosted:x.discord_status==='posted'},200,origin);}
+async function mo2Commit(env,d,moves,embed,origin){
+  const old=await mo2Existing(env,d.id);if(old)return mo2Duplicate(old,d.id,origin);
+  const insert=env.DB.prepare(MO2_EVENT_INSERT).bind(d.id,d.kind,d.product||'',d.actor,d.action||'',d.quantity||0,d.amountCents||0,d.bankDelta||0,d.status||'na',d.relatedId||null,JSON.stringify(d));
+  const stmts=[insert,...moves.filter(x=>x.delta!==0).map(x=>env.DB.prepare(MO2_STOCK_INSERT).bind(d.id,x.sku,x.delta))];
+  try{await env.DB.batch(stmts);}catch(err){const existing=await mo2Existing(env,d.id);if(existing)return mo2Duplicate(existing,d.id,origin);throw err;}
+  const sent=await postDiscord(env,embed);
+  await env.DB.prepare('UPDATE mo_events SET discord_status=? WHERE id=?').bind(sent?'posted':'failed',d.id).run();
+  return json({ok:true,recorded:true,reportId:d.id,discordPosted:sent,bankDeltaCents:d.bankDelta||0,stockUpdated:moves.length>0},200,origin);
+}
+async function mo2Production(env,body,origin){
+  const p=mo2Product(body.product),batches=integer(body.batches,'Batches completed'),made=integer(body.made,'Items made');
+  if(MO2_FIXED_YIELD[p])assert(made===batches*MO2_FIXED_YIELD[p],`Each ${MO2_PRODUCTS[p]} batch produces ${MO2_FIXED_YIELD[p]} items`);
+  const {items,total}=mo2Rows(body.ingredients,MO2_RECIPES[p]);
+  assert(items.length===MO2_RECIPES[p].length,'The complete recipe is required');
+  const wage=MO2_WAGES[p]*batches;
+  const d={id:mo2NewId(body.id),kind:'production',actor:name(body.actor),product:p,batches,made,quantity:made,items,totalCents:total,amountCents:wage,bankDelta:0,status:wage?'pending':'na',notes:mo2Text(body.notes,400,'Notes'),batchLabel:mo2Text(body.batchLabel,65,'Batch label')};
+  const moves=[...items.map(x=>({sku:x.sku,delta:-x.quantity})),{sku:'product:'+p,delta:made}];
+  const desc=`${mo2ItemLines(items)}\n\n**Batches:** ${batches} • **Made:** ${made}\n**Ingredient value:** ${mo2Money(total)} • **Cost/item:** ${mo2Money(Math.round(total/made))}\n**Work payment owed:** ${mo2Money(wage)} (not yet deducted from bank)`;
+  const embed=mo2Receipt(`${MO2_PRODUCTS[p].toUpperCase()} BATCH MADE`,d,`No bank deduction • wage ${wage?'pending':'N/A'}`,mo2StockDescription(moves),desc);
+  return mo2Commit(env,d,moves,embed,origin);
+}
+async function mo2Supplies(env,body,origin){
+  const {items,total}=mo2Rows(body.items),status=mo2Status(body.paymentStatus);
+  const d={id:mo2NewId(body.id),kind:'supplies',actor:name(body.actor),product:'',items,totalCents:total,amountCents:total,bankDelta:status==='paid'?-total:0,status,notes:mo2Text(body.notes,400,'Notes'),vendor:mo2Text(body.vendor,80,'Seller')};
+  const moves=items.map(x=>({sku:x.sku,delta:x.quantity}));
+  const embed=mo2Receipt('SUPPLIES PURCHASE RECEIPT',d,`${status.toUpperCase()} ${d.bankDelta?mo2Signed(d.bankDelta):'• pending bank payout'}`,mo2StockDescription(moves),`**Items bought**\n${mo2ItemLines(items)}\n\n**TOTAL:** ${mo2Money(total)}${d.vendor?`\n**Bought from:** ${md(d.vendor)}`:''}`);
+  return mo2Commit(env,d,moves,embed,origin);
+}
+async function mo2MollyBuy(env,body,origin){
+  const quantity=integer(body.quantity,'Molly pill quantity'),status=mo2Status(body.paymentStatus);
+  const addStock=body.addStock===true;
+  const total=quantity*MO2_MOLLY_BUY_CENTS;
+  assert(total<=MO2_MAX_COST,'Molly purchase value too large');
+  const d={id:mo2NewId(body.id),kind:'molly_buy',actor:name(body.actor),product:'molly',quantity,unitCents:MO2_MOLLY_BUY_CENTS,amountCents:total,bankDelta:status==='paid'?-total:0,status,addStock,source:mo2Text(body.source,80,'Purchased from'),notes:mo2Text(body.notes,400,'Notes')};
+  const moves=addStock?[{sku:'product:molly',delta:quantity}]:[];
+  const desc=`**${quantity} Molly pills × $100 = ${mo2Money(total)}**\n${addStock?'New stock was added.':'Stock was ALREADY logged as a production batch — no stock added again.'}\n${d.source?'**Purchased from:** '+md(d.source):''}`;
+  return mo2Commit(env,d,moves,mo2Receipt('MOLLY BUY-IN • $100 EACH',d,status.toUpperCase()+' '+(d.bankDelta?mo2Signed(d.bankDelta):'• money owed'),mo2StockDescription(moves),desc),origin);
+}
+async function mo2Withdrawal(env,body,origin){
+  const p=mo2Product(body.product),action=body.action;
+  assert(action==='sell'||action==='use','Choose sell or use');
+  const quantity=integer(body.quantity,'Stock taken out');
+  const unitCents=action==='sell'?mo2Cents(body.unitPrice,'Sale price'):0;
+  const total=quantity*unitCents;
+  assert(total<=MO2_MAX_COST,'Sale total too large');
+  const status=action==='sell'?mo2Status(body.paymentStatus):'na';
+  const d={id:mo2NewId(body.id),kind:'withdrawal',actor:name(body.actor),product:p,action,quantity,unitCents,amountCents:total,bankDelta:status==='paid'?total:0,status,recipient:mo2Text(body.recipient,80,'Recipient'),notes:mo2Text(body.notes,400,'Notes')};
+  const moves=[{sku:'product:'+p,delta:-quantity}];
+  return mo2Commit(env,d,moves,mo2Receipt(`${MO2_PRODUCTS[p].toUpperCase()} TAKEN TO ${action==='sell'?'SELL':'USE'}`,d,action==='use'?'No bank movement':`${status.toUpperCase()} ${d.bankDelta?mo2Signed(d.bankDelta):'• awaiting sale money'}`,mo2StockDescription(moves),`${quantity} ${MO2_PRODUCTS[p]} • ${action==='sell'?'Expected sale '+mo2Money(total):'RP use / no payment'}${d.recipient?'\n**Recipient:** '+md(d.recipient):''}`),origin);
+}
+async function mo2Bank(env,body,origin){
+  const action=body.action;
+  assert(action==='deposit'||action==='withdraw','Choose a bank deposit or withdrawal');
+  const total=mo2Cents(body.amount,'Bank amount');assert(total>0,'Enter a positive amount');
+  const d={id:mo2NewId(body.id),kind:'bank',actor:name(body.actor),product:'',action,amountCents:total,bankDelta:action==='deposit'?total:-total,status:'paid',reason:mo2Text(body.reason,180,'Reason',true),notes:mo2Text(body.notes,400,'Notes')};
+  const embed=mo2Receipt('JOINT BANK • '+action.toUpperCase(),d,mo2Signed(d.bankDelta),'',`**Reason:** ${md(d.reason)}\n**Bank change:** ${mo2Signed(d.bankDelta)}`);
+  return mo2Commit(env,d,[],embed,origin);
+}
+async function mo2Stock(env,body,origin){
+  const sku=mo2Sku(body.sku),delta=body.delta;
+  assert(typeof delta==='number'&&Number.isFinite(delta)&&Math.abs(delta)>=.001&&Math.abs(delta)<=1000000&&Math.abs(delta*1000-Math.round(delta*1000))<0.00001,'Enter a non-zero stock adjustment');
+  const d={id:mo2NewId(body.id),kind:'stock',actor:name(body.actor),product:sku.startsWith('product:')?sku.slice(8):'',sku,quantity:delta,delta,amountCents:0,bankDelta:0,status:'na',reason:mo2Text(body.reason,180,'Reason',true),notes:mo2Text(body.notes,400,'Notes')};
+  return mo2Commit(env,d,[{sku,delta}],mo2Receipt('STOCK CORRECTION',d,'No bank movement',mo2StockDescription([{sku,delta}]),`**Reason:** ${md(d.reason)}`),origin);
+}
+function mo2BankSign(k){return k==='withdrawal'?1:-1;}
+async function mo2Payment(env,body,origin){
+  const d={id:ref(body.id,'PC'),kind:'payment',actor:name(body.actor),relatedId:ref(body.reportId),status:body.paymentStatus,notes:mo2Text(body.notes,400,'Notes')};
+  assert(d.status==='paid'||d.status==='unpaid','Choose Paid or Not paid');
+  const old=await mo2Existing(env,d.id);if(old)return mo2Duplicate(old,d.id,origin);
+  const target=await env.DB.prepare('SELECT id,kind,product,actor,action,amount_cents,payment_status FROM mo_events WHERE id=?').bind(d.relatedId).first();
+  assert(target&&['production','supplies','molly_buy','withdrawal'].includes(target.kind),'Use a valid production, supplies, Molly buy-in or stock sale reference.',404);
+  assert(target.kind!=='withdrawal'||target.action==='sell','Only sales can have payment confirmations');
+  assert(Number(target.amount_cents)>0,'The referenced report has no payment due');
+  assert(target.payment_status!=='na','This report does not require payment');
+  const sign=target.kind==='withdrawal'?1:-1;
+  const previous=target.payment_status==='paid'?sign*Number(target.amount_cents):0;
+  const next=d.status==='paid'?sign*Number(target.amount_cents):0;
+  d.bankDelta=next-previous;d.amountCents=Number(target.amount_cents);d.action='confirm';d.product=target.product||'';
+  const insert=env.DB.prepare(MO2_EVENT_INSERT).bind(d.id,d.kind,d.product,d.actor,d.action,0,d.amountCents,d.bankDelta,d.status,d.relatedId,JSON.stringify(d));
+  const update=env.DB.prepare('UPDATE mo_events SET payment_status=? WHERE id=? AND payment_status=?').bind(d.status,d.relatedId,target.payment_status);
+  try{const results=await env.DB.batch([insert,update]);assert(results[1]?.meta?.changes===1,'Payment status changed. Refresh and try again.',409);}
+  catch(e){const existing=await mo2Existing(env,d.id);if(existing)return mo2Duplicate(existing,d.id,origin);throw e;}
+  const embed=mo2Receipt(`PAYMENT ${d.status.toUpperCase()}`,d,mo2Signed(d.bankDelta),'',`**Original report:** ${d.relatedId}\n**Obligation:** ${mo2Money(d.amountCents)}\n**Previous status:** ${target.payment_status}\n**New status:** ${d.status}\n**Bank ledger movement:** ${mo2Signed(d.bankDelta)}\nNo live bank transfer is made.`);
+  const sent=await postDiscord(env,embed);await env.DB.prepare('UPDATE mo_events SET discord_status=? WHERE id=?').bind(sent?'posted':'failed',d.id).run();
+  return json({ok:true,recorded:true,reportId:d.id,discordPosted:sent,bankDeltaCents:d.bankDelta},200,origin);
+}
+async function mo2State(env,origin){
+  const [sum,oldS,stats,history]=await Promise.all([
+    env.DB.prepare('SELECT sku,COALESCE(SUM(delta),0) AS qty FROM mo_stock_moves GROUP BY sku').all(),
+    env.DB.prepare("SELECT product,COALESCE(SUM(movement),0) AS qty FROM reports WHERE type IN ('production','withdrawal') GROUP BY product").all(),
+    env.DB.prepare(`SELECT COALESCE(SUM(bank_delta_cents),0) AS balance,
+      COALESCE(SUM(CASE WHEN bank_delta_cents>0 THEN bank_delta_cents ELSE 0 END),0) AS income,
+      COALESCE(SUM(CASE WHEN bank_delta_cents<0 THEN -bank_delta_cents ELSE 0 END),0) AS spent,
+      COALESCE(SUM(CASE WHEN kind IN ('supplies','molly_buy','production') AND payment_status IN ('pending','unpaid') THEN amount_cents ELSE 0 END),0) AS owed,
+      COALESCE(SUM(CASE WHEN kind='withdrawal' AND action='sell' AND payment_status IN ('pending','unpaid') THEN amount_cents ELSE 0 END),0) AS receivable
+      FROM mo_events`).first(),
+    env.DB.prepare('SELECT id,kind,product,actor,action,quantity,amount_cents,bank_delta_cents,payment_status,related_id,details_json,discord_status,created_at FROM mo_events ORDER BY created_at DESC,id DESC LIMIT 200').all()
+  ]);
+  const stock={};for(const row of sum.results||[])stock[row.sku]=Number(row.qty)||0;
+  for(const row of oldS.results||[]){const sku='product:'+row.product;stock[sku]=(stock[sku]||0)+(Number(row.qty)||0);}
+  const entries=(history.results||[]).map(r=>({id:r.id,kind:r.kind,product:r.product,actor:r.actor,action:r.action,quantity:r.quantity,amountCents:r.amount_cents,bankDeltaCents:r.bank_delta_cents,paymentStatus:r.payment_status,relatedId:r.related_id,details:JSON.parse(r.details_json||'{}'),discordPosted:r.discord_status==='posted',createdAt:r.created_at}));
+  const legacy=await env.DB.prepare('SELECT id,type,product,actor,action,quantity,movement,total_cents,payment_status,related_id,created_at FROM reports ORDER BY created_at DESC LIMIT 50').all();
+  return json({ok:true,version:2,stock,bank:{balanceCents:Number(stats?.balance)||0,inCents:Number(stats?.income)||0,outCents:Number(stats?.spent)||0,owedCents:Number(stats?.owed)||0,receivableCents:Number(stats?.receivable)||0},events:entries,legacy:legacy.results||[],settings:{methWagePerBatchCents:10000,mollyWagePerBatchCents:10000,mollyBuyPerPillCents:10000}},200,origin);
+}
+
 export default {
   async fetch(request,env){
     const url=new URL(request.url);const path=url.pathname.replace(/\/+$/g,"")||"/";
@@ -178,15 +345,24 @@ export default {
     if(path==="/api/health" && request.method==="GET" && !origin){return json({ok:true,database:!!env.DB,discord:!!env.DISCORD_WEBHOOK_URL,originConfigured:!!allowed});}
     if(!allowed||origin!==allowed)return json({ok:false,error:"Origin is not allowed. Configure ALLOWED_ORIGIN to the GitHub Pages website's origin."},403);
     if(request.method==="OPTIONS")return new Response(null,{status:204,headers:corsHeaders(origin)});
-    const routes={"/api/health":"GET","/api/state":"GET","/api/production":"POST","/api/withdrawal":"POST","/api/payment":"POST"};
+    const routes={"/api/health":"GET","/api/state":"GET","/api/production":"POST","/api/withdrawal":"POST","/api/payment":"POST",
+      "/api/v2/state":"GET","/api/v2/production":"POST","/api/v2/supplies":"POST","/api/v2/molly-buy":"POST","/api/v2/withdrawal":"POST","/api/v2/payment":"POST","/api/v2/bank":"POST","/api/v2/stock":"POST"};
     if(!routes[path])return json({ok:false,error:"Route not found"},404,origin);
     if(request.method!==routes[path])return json({ok:false,error:"Method not allowed"},405,origin);
     if(path==="/api/health")return json({ok:true,database:!!env.DB,discord:!!env.DISCORD_WEBHOOK_URL},200,origin);
     if(!env.DB)return json({ok:false,error:"D1 database not connected. Add binding DB and run schema.sql."},503,origin);
     try{
       if(path==="/api/state")return await state(env,origin);
+      if(path==="/api/v2/state")return await mo2State(env,origin);
       if(!env.DISCORD_WEBHOOK_URL)return json({ok:false,error:"Set DISCORD_WEBHOOK_URL in the Worker secrets first."},503,origin);
       const body=await parseBody(request);
+      if(path==="/api/v2/production")return await mo2Production(env,body,origin);
+      if(path==="/api/v2/supplies")return await mo2Supplies(env,body,origin);
+      if(path==="/api/v2/molly-buy")return await mo2MollyBuy(env,body,origin);
+      if(path==="/api/v2/withdrawal")return await mo2Withdrawal(env,body,origin);
+      if(path==="/api/v2/payment")return await mo2Payment(env,body,origin);
+      if(path==="/api/v2/bank")return await mo2Bank(env,body,origin);
+      if(path==="/api/v2/stock")return await mo2Stock(env,body,origin);
       if(path==="/api/production")return await handleProduction(env,body,origin);
       if(path==="/api/withdrawal")return await handleWithdrawal(env,body,origin);
       if(path==="/api/payment")return await handlePayment(env,body,origin);
