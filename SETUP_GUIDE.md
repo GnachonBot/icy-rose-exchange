@@ -1,4 +1,4 @@
-# Midnight Order RP — Ingredient, Stock & Joint Bank update
+# Midnight Order RP — Molly Sales, Coke Pay & D Collection Reminders
 
 **Existing website:** https://gnachonbot.github.io/midnight-order/
 
@@ -6,14 +6,14 @@ This update reuses the **same Cloudflare Worker**, **same D1 database**, **same 
 
 ## Important — GitHub Pages alone is not enough
 
-The website can be published from GitHub, but the new forms only post after you update the Cloudflare Worker and add two D1 tables. The website will say **CLOUDFLARE UPDATE NEEDED** until then. This prevents a new receipt from accidentally going to the old API.
+The website can be published from GitHub, but the new forms only post after you update the Cloudflare Worker and add three D1 tables (including D collection history). The website will say **CLOUDFLARE UPDATE NEEDED** until then. This prevents a new receipt from accidentally going to the old API.
 
 ### Step 1. Run the additional D1 SQL (safe for old records)
 
 1. Open Cloudflare Dashboard → **Workers & Pages** → **D1 SQL Database** → the same database connected to `icy-rose-receipts` as binding `DB`.
 2. Click **Console**.
 3. Open [`worker/schema.sql`](https://github.com/GnachonBot/midnight-order/blob/main/worker/schema.sql) from GitHub.
-4. Copy and run the full SQL script. It uses `CREATE TABLE IF NOT EXISTS` and does **not delete** your old `reports` or any earlier tables. It adds `mo_events` and `mo_stock_moves`.
+4. Copy and run the full SQL script. It uses `CREATE TABLE IF NOT EXISTS` and does **not delete** your old `reports` or any earlier tables. It adds `mo_events`, `mo_stock_moves`, and `mo_d_collections`.
 5. Run it once. Running again is safe.
 
 ### Step 2. Deploy your updated Worker
@@ -24,7 +24,17 @@ The website can be published from GitHub, but the new forms only post after you 
 4. Keep these existing settings: secret `DISCORD_WEBHOOK_URL`, D1 binding named `DB`, and variable `ALLOWED_ORIGIN` = `https://gnachonbot.github.io` (no `/midnight-order/` path). The Discord webhook URL must **not** go in the public website files.
 5. Refresh https://gnachonbot.github.io/midnight-order/ with **Ctrl + Shift + R**. The status should say **LIVE LEDGER CONNECTED**.
 
-### Step 3. Enter opening figures once
+### Step 3. Enable the automatic five-hour Discord reminder
+
+1. In Cloudflare Dashboard, open **Workers & Pages → `icy-rose-receipts` → Settings → Triggers → Cron Triggers**.
+2. **Add a Cron Trigger** with expression `* * * * *` (every minute, UTC). Save the trigger.
+3. Leave the Worker code's `scheduled()` handler in place. Cloudflare checks the D-collection deadline; when the **latest** collection is five hours old, it posts the reminder **once** in the same Discord channel.
+4. Cron triggers can take up to **15 minutes** to propagate. The reminder may arrive around the deadline rather than at the exact second. The website **does not have to stay open**.
+5. The **Collect D** page immediately posts a separate message when someone clicks **D Collected**, including the RP name, collection time and next due time. Collecting D again resets the five-hour clock.
+
+If the website still says **CLOUDFLARE UPDATE NEEDED**, check that the new `mo_d_collections` table was created in the same D1 database bound as `DB`, and deploy the latest Worker.
+
+### Step 4. Enter opening figures once
 
 1. On **Joint Bank**, enter the current in-game shared bank amount as a single deposit with reason `Opening balance`. The website starts its **new bank ledger** at $0; it deliberately does not guess an amount from historic records.
 2. On **Stock Inventory**, use **Stock correction / opening stock** to enter ingredients and products already held that predate these purchase receipts.
@@ -35,17 +45,18 @@ The website can be published from GitHub, but the new forms only post after you 
 - **Buy ingredients**: Each item and actual price, quantity, buyer name. Choose *Needs reimbursement* if the person personally paid; choose *Bank already paid* only when group funds were actually used. Items enter stock immediately. Discord receives a receipt. The ledger debits only after marked paid.
 - **Meth**: 3 Preservative at $40, 3 Bulk Gelatin at $36, 5 Caffeine Pills at $20, 1 Baggie at $30, 1 Vacuum Seal at $30 = **$388 materials** for 12 bags. Reporting the batch consumes stock, adds 12 bags and creates **$100 wages owed**.
 - **Weed**: 5 Water at $10 and 5 Plant Nutrition at $25 = **$175 materials**. Enter the output amount manually until confirmed.
-- **Coke**: Powdered Milk + Brick. Their actual prices and output amount remain **TBD**; enter actual values or explicitly enter `0` if free/collected.
-- **Molly**: 1 Meth Bag + 1 Pill Bottle at $8 + 1 Coke = 10 pills. Reporting a batch consumes the components, adds 10 pills and creates **$100 work owed** for the combined Molly/Coke work. The cost of Coke is TBD.
-- **Buy Molly $100**: Record each pill bought for **$100**. If the pills were already counted in a production report, leave the default **Already counted** selected, to avoid adding stock twice. If truly new stock arrives, choose **New stock brought in**.
+- **Coke**: Powdered Milk is **$15**. The collected Brick defaults to **$0**. Coke batch output is entered manually. Each **Coke run report earns a flat $500** in crew pay (owed until paid); multiple batches entered in one Coke run still earn $500 for that report.
+- **Molly**: 1 Meth Bag + 1 Pill Bottle at $8 + 1 Coke = 10 pills. Reporting a batch consumes components, adds 10 pills and creates **$100 Molly production pay owed**. The internal Meth Bag and Coke ingredient valuations default to **$0** until actual transfer values are known.
+- **Sell Molly $100**: A **member buys from the group**, paying **$100 per pill**. The sale **removes** Molly pills from group stock. A *Paid* sale **adds money to the joint bank** immediately; *Pending* or *Unpaid* are tracked as money owed **to the group** and can be confirmed later. Previously recorded buy-in events remain historically unchanged.
 - **Stock out / Sell**: Deduct recorded product stock. A *pending* sale is listed as owed to the family; *paid* updates the recorded joint bank.
-- **Pay / Confirm**: Enter a reference from a purchase, wages, Molly buy-in or sale. Confirm paid or not paid. The difference is recorded **only once**, so double-confirming does not double charge the bank. Each confirmation posts to Discord.
+- **Pay / Confirm**: Enter a reference from a purchase, wages, Molly member sale or another sale. Confirm paid or not paid. The difference is recorded **only once**, so double-confirming does not double charge the bank. Each confirmation posts to Discord.
 - **Joint bank**: Shows settled balance, income, spending, owed payouts and expected income. Reports are recorded in Cloudflare D1 and refreshed about every 30 seconds while the page is open.
+- **Collect D**: Press **D Collected** only after collecting in RP. Discord gets an immediate message and, after five hours, one scheduled follow-up. Collection history also appears in the report log. The website currently tracks one shared D-collection clock, not independent clocks for named servers.
 - **Full report log**: Shows all new events and earlier Midnight Order reports. Earlier reports remain in reported product stock but **do not retrospectively change the new bank balance**.
 
 ### Editing prices and recipes
 
-Update `site/config.js` in GitHub for the *website defaults*. For changes to fixed output and group payout rules, also update the Worker constants (`MO2_FIXED_YIELD`, `MO2_WAGES`, `MO2_MOLLY_BUY_CENTS`) so server-side validation and bank amounts stay aligned. The UI currently leaves Weed output, Coke output, Powdered Milk cost, Brick cost and Coke component price **unconfirmed**.
+Update `site/config.js` in GitHub for the *website defaults*. For changes to fixed output and group payout rules, also update the Worker constants (`MO2_FIXED_YIELD`, `MO2_WAGES`, `MO2_MOLLY_BUY_CENTS`) so server-side validation and bank amounts stay aligned. Unknown prices default to **$0**; Powdered Milk is **$15** and the Coke Brick defaults to **$0**. Weed and Coke output quantities remain editable. The rate of **$100 per Molly pill** is a SALE price to a member, not a buy-in cost.
 
 ### Safety and accuracy
 
