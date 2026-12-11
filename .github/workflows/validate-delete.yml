@@ -1,0 +1,22 @@
+name: Validate Midnight Order report deletion
+on:
+  push:
+    branches: [feature/delete-test-orders-2026-12-11]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify site and Worker syntax
+        run: |
+          node --check site/app.js
+          node --check worker/midnight-order-worker.mjs
+          node --check tests/ledger.test.mjs
+      - name: Run Midnight Order stock, bank and deletion integration tests
+        run: node --test tests/ledger.test.mjs
