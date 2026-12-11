@@ -5,7 +5,7 @@ import {DatabaseSync} from 'node:sqlite';
 import worker from '../worker/midnight-order-worker.mjs';
 const db=new DatabaseSync(':memory:');
 db.exec(readFileSync(new URL('../worker/schema.sql',import.meta.url),'utf8'));
-class Statement{constructor(sql,args=[]){this.sql=sql;this.args=args;}bind(...args){return new Statement(this.sql,args);}async run(){return db.prepare(this.sql).run(...this.args);}async first(){return db.prepare(this.sql).get(...this.args)||null;}async all(){return {results:db.prepare(this.sql).all(...this.args)}}}
+class Statement{constructor(sql,args=[]){this.sql=sql;this.args=args;}bind(...args){return new Statement(this.sql,args);}async run(){const result=db.prepare(this.sql).run(...this.args);return {...result,meta:{changes:result.changes}};}async first(){return db.prepare(this.sql).get(...this.args)||null;}async all(){return {results:db.prepare(this.sql).all(...this.args)}}}
 const DB={prepare(sql){return new Statement(sql)},async batch(stmts){db.exec('BEGIN');try{const x=[];for(const s of stmts)x.push(await s.run());db.exec('COMMIT');return x;}catch(e){db.exec('ROLLBACK');throw e;}}};
 const env={DB,DISCORD_WEBHOOK_URL:'https://discord.local/webhook',ALLOWED_ORIGIN:'https://gnachonbot.github.io'};
 const posted=[];const oldFetch=globalThis.fetch;
@@ -19,16 +19,65 @@ const who='Crew RP';
 const ingred=(sku,name,quantity,unitCost)=>({sku,name,quantity,unitCost});
 const meth=[ingred('ing:preservative','Preservative',3,40),ingred('ing:bulk_gelatin','Bulk Gelatin',3,36),ingred('ing:caffeine_pills','Caffeine Pills',5,20),ingred('ing:baggie','Baggie',1,30),ingred('ing:vacuum_seal','Vacuum Seal',1,30)];
 const s=async()=>{const r=await call('/api/v2/state');assert.equal(r.status,200,JSON.stringify(r.body));return r.body};
-test('v2 health and shared empty ledger',async()=>{let r=await s();assert.equal(r.version,2);assert.equal(r.bank.balanceCents,0);assert.equal(r.stock['product:meth']||0,0);});
+test('v2 health and shared empty ledger',async()=>{let r=await s();assert.equal(r.version,3);assert.equal(r.bank.balanceCents,0);assert.equal(r.stock['product:meth']||0,0);});
 test('out-of-origin requests rejected',async()=>{assert.equal((await call('/api/v2/state',null,'https://wrong.example')).status,403);});
 test('ingredient purchase receipt adds stock but pending cost does not debit bank',async()=>{let r=await call('/api/v2/supplies',{id:id(0),actor:who,items:meth,paymentStatus:'pending',vendor:'Test Vendor',notes:''});assert.equal(r.status,200,JSON.stringify(r.body));assert.equal(r.body.discordPosted,true);let x=await s();assert.equal(x.bank.owedCents,38800);assert.equal(x.bank.balanceCents,0);assert.equal(x.stock['ing:preservative'],3);assert.equal(x.events[0].amountCents,38800);assert.match(posted.at(-1).embeds[0].title,/SUPPLIES PURCHASE/);});
 test('pay receipt once: bank falls by $388, duplicate ID changes nothing',async()=>{const payload={id:id(7,'PC'),actor:'Treasury RP',reportId:id(0),paymentStatus:'paid',notes:'Reimbursed'};let r=await call('/api/v2/payment',payload);assert.equal(r.status,200,JSON.stringify(r.body));let x=await s();assert.equal(x.bank.balanceCents,-38800);assert.equal(x.bank.owedCents,0);const n=posted.length;r=await call('/api/v2/payment',payload);assert.equal(r.body.alreadyProcessed,true);assert.equal((await s()).bank.balanceCents,-38800);assert.equal(posted.length,n);});
 test('Meth batch consumes supplies, makes 12 bags, owes one $100 work payment',async()=>{const r=await call('/api/v2/production',{id:id(1),actor:who,product:'meth',batches:1,made:12,ingredients:meth,batchLabel:'Batch one',notes:''});assert.equal(r.status,200,JSON.stringify(r.body));const x=await s();assert.equal(x.stock['product:meth'],12);assert.equal(x.stock['ing:preservative'],0);assert.equal(x.bank.balanceCents,-38800);assert.equal(x.bank.owedCents,10000);assert.match(posted.at(-1).embeds[0].description,/Work payment owed/);});
 test('Meth wages payment decreases bank only on confirmation',async()=>{const r=await call('/api/v2/payment',{id:id(8,'PC'),actor:who,reportId:id(1),paymentStatus:'paid',notes:''});assert.equal(r.status,200);const x=await s();assert.equal(x.bank.balanceCents,-48800);assert.equal(x.bank.owedCents,0);});
-test('Coke production and Molly production can consume Coke and one Meth bag',async()=>{let r=await call('/api/v2/production',{id:id(2),actor:who,product:'coke',batches:1,made:2,ingredients:[ingred('ing:powdered_milk','Powdered Milk',1,0),ingred('ing:brick','Brick',1,0)],notes:'',batchLabel:''});assert.equal(r.status,200,JSON.stringify(r.body));r=await call('/api/v2/production',{id:id(3),actor:who,product:'molly',batches:1,made:10,ingredients:[ingred('product:meth','Meth Bag',1,32.33),ingred('ing:pill_bottle','Pill Bottle',1,8),ingred('product:coke','Coke',1,0)],notes:'',batchLabel:''});assert.equal(r.status,200,JSON.stringify(r.body));const x=await s();assert.equal(x.stock['product:meth'],11);assert.equal(x.stock['product:coke'],1);assert.equal(x.stock['product:molly'],10);assert.equal(x.bank.owedCents,10000);});
-test('Molly buy-in 10 x $100 paid, already produced stock is not counted twice',async()=>{const r=await call('/api/v2/molly-buy',{id:id(4),actor:who,quantity:10,source:'Test Member',paymentStatus:'paid',addStock:false,notes:''});assert.equal(r.status,200,JSON.stringify(r.body));const x=await s();assert.equal(x.bank.balanceCents,-148800);assert.equal(x.stock['product:molly'],10);assert.match(posted.at(-1).embeds[0].title,/MOLLY BUY-IN/);});
-test('Molly withdrawn to sell unpaid and paid later: bank only grows on payment',async()=>{let r=await call('/api/v2/withdrawal',{id:id(5),actor:who,product:'molly',quantity:3,action:'sell',unitPrice:150,paymentStatus:'pending',recipient:'Tester',notes:''});assert.equal(r.status,200,JSON.stringify(r.body));let x=await s();assert.equal(x.stock['product:molly'],7);assert.equal(x.bank.receivableCents,45000);assert.equal(x.bank.balanceCents,-148800);r=await call('/api/v2/payment',{id:id(9,'PC'),actor:who,reportId:id(5),paymentStatus:'paid',notes:''});assert.equal(r.status,200,JSON.stringify(r.body));x=await s();assert.equal(x.bank.receivableCents,0);assert.equal(x.bank.balanceCents,-103800);});
-test('reverse a paid sale confirmation does reverse exactly once',async()=>{const r=await call('/api/v2/payment',{id:id(10,'PC'),actor:who,reportId:id(5),paymentStatus:'unpaid',notes:'Correction'});assert.equal(r.status,200);const x=await s();assert.equal(x.bank.balanceCents,-148800);assert.equal(x.bank.receivableCents,45000);});
-test('manual bank opening deposit and stock corrections generate exact ledger entries',async()=>{let r=await call('/api/v2/bank',{id:id(6),actor:who,action:'deposit',amount:25000,reason:'Opening RP bank balance',notes:''});assert.equal(r.status,200,JSON.stringify(r.body));r=await call('/api/v2/stock',{id:id(11),actor:who,sku:'ing:water',delta:50,reason:'Existing water',notes:''});assert.equal(r.status,200,JSON.stringify(r.body));const x=await s();assert.equal(x.bank.balanceCents,2500000-148800);assert.equal(x.stock['ing:water'],50);});
+test('Coke production and Molly production can consume Coke and one Meth bag',async()=>{let r=await call('/api/v2/production',{id:id(2),actor:who,product:'coke',batches:1,made:2,ingredients:[ingred('ing:powdered_milk','Powdered Milk',1,15),ingred('ing:brick','Brick',1,0)],notes:'',batchLabel:''});assert.equal(r.status,200,JSON.stringify(r.body));r=await call('/api/v2/production',{id:id(3),actor:who,product:'molly',batches:1,made:10,ingredients:[ingred('product:meth','Meth Bag',1,32.33),ingred('ing:pill_bottle','Pill Bottle',1,8),ingred('product:coke','Coke',1,0)],notes:'',batchLabel:''});assert.equal(r.status,200,JSON.stringify(r.body));const x=await s();assert.equal(x.stock['product:meth'],11);assert.equal(x.stock['product:coke'],1);assert.equal(x.stock['product:molly'],10);assert.equal(x.bank.owedCents,60000);});
+test('Molly sale 4 x $100 paid credits bank and deducts four pills',async()=>{const r=await call('/api/v2/molly-buy',{id:id(4),actor:who,quantity:4,source:'Buying Member',paymentStatus:'paid',notes:''});assert.equal(r.status,200,JSON.stringify(r.body));const x=await s();assert.equal(x.bank.balanceCents,-8800);assert.equal(x.stock['product:molly'],6);assert.equal(x.bank.owedCents,60000);assert.match(posted.at(-1).embeds[0].title,/MOLLY SOLD TO MEMBER/);});
+test('Molly withdrawn to sell unpaid and paid later: bank only grows on payment',async()=>{let r=await call('/api/v2/withdrawal',{id:id(5),actor:who,product:'molly',quantity:3,action:'sell',unitPrice:150,paymentStatus:'pending',recipient:'Tester',notes:''});assert.equal(r.status,200,JSON.stringify(r.body));let x=await s();assert.equal(x.stock['product:molly'],3);assert.equal(x.bank.receivableCents,45000);assert.equal(x.bank.balanceCents,-8800);r=await call('/api/v2/payment',{id:id(9,'PC'),actor:who,reportId:id(5),paymentStatus:'paid',notes:''});assert.equal(r.status,200,JSON.stringify(r.body));x=await s();assert.equal(x.bank.receivableCents,0);assert.equal(x.bank.balanceCents,36200);});
+test('reverse a paid sale confirmation does reverse exactly once',async()=>{const r=await call('/api/v2/payment',{id:id(10,'PC'),actor:who,reportId:id(5),paymentStatus:'unpaid',notes:'Correction'});assert.equal(r.status,200);const x=await s();assert.equal(x.bank.balanceCents,-8800);assert.equal(x.bank.receivableCents,45000);});
+test('manual bank opening deposit and stock corrections generate exact ledger entries',async()=>{let r=await call('/api/v2/bank',{id:id(6),actor:who,action:'deposit',amount:25000,reason:'Opening RP bank balance',notes:''});assert.equal(r.status,200,JSON.stringify(r.body));r=await call('/api/v2/stock',{id:id(11),actor:who,sku:'ing:water',delta:50,reason:'Existing water',notes:''});assert.equal(r.status,200,JSON.stringify(r.body));const x=await s();assert.equal(x.bank.balanceCents,2500000-8800);assert.equal(x.stock['ing:water'],50);});
 test('invalid Molly rate cannot be sent, stock corrections reject forbidden sku',async()=>{const r=await call('/api/v2/stock',{id:id(12),actor:who,sku:'ing:forbidden',delta:100,reason:'x',notes:''});assert.equal(r.status,422);});
 test('reject a Molly batch with output not equal to 10 per batch',async()=>{const r=await call('/api/v2/production',{id:id(13),actor:who,product:'molly',batches:2,made:5,ingredients:[ingred('product:meth','Meth',2,32.33),ingred('ing:pill_bottle','Bottle',2,8),ingred('product:coke','Coke',2,0)],notes:'',batchLabel:''});assert.equal(r.status,422);});
+
+test('Powdered Milk is $15 and Coke run owes exactly $500',async()=>{
+  const x=await s();
+  const coke=x.events.find(e=>e.id===id(2));
+  assert.equal(coke.amountCents,50000);assert.equal(coke.details.totalCents,1500);
+  assert.equal(x.bank.owedCents,60000);
+});
+test('Old Molly buy-in form rejected to protect the bank',async()=>{
+  const r=await call('/api/v2/molly-buy',{id:id(14),actor:who,quantity:1,paymentStatus:'paid',addStock:false,source:'Old form'});
+  assert.equal(r.status,422);assert.match(r.body.error,/Refresh/);
+});
+test('Unpaid Molly sale is receivable, confirming it adds money exactly once',async()=>{
+  let r=await call('/api/v2/molly-buy',{id:id(15),actor:who,quantity:1,source:'Member buying',paymentStatus:'pending',notes:''});
+  assert.equal(r.status,200,JSON.stringify(r.body));
+  let x=await s();assert.equal(x.stock['product:molly'],2);assert.equal(x.bank.receivableCents,55000);
+  const oldBank=x.bank.balanceCents;
+  r=await call('/api/v2/payment',{id:id(16,'PC'),actor:who,reportId:id(15),paymentStatus:'paid',notes:''});
+  assert.equal(r.status,200,JSON.stringify(r.body));x=await s();
+  assert.equal(x.bank.balanceCents,oldBank+10000);assert.equal(x.bank.receivableCents,45000);
+  r=await call('/api/v2/payment',{id:id(16,'PC'),actor:who,reportId:id(15),paymentStatus:'paid',notes:''});
+  assert.equal(r.body.alreadyProcessed,true);assert.equal((await s()).bank.balanceCents,oldBank+10000);
+  r=await call('/api/v2/payment',{id:id(17,'PC'),actor:who,reportId:id(15),paymentStatus:'unpaid',notes:'Corrected payment'});
+  assert.equal(r.status,200,JSON.stringify(r.body));assert.equal((await s()).bank.balanceCents,oldBank);
+});
+test('D collection announces immediately, stored due exactly 5 hours later',async()=>{
+  const r=await call('/api/v2/d-collect',{id:id(18),actor:'D Collector RP',notes:'Server emptied'});
+  assert.equal(r.status,200,JSON.stringify(r.body));assert.equal(r.body.discordPosted,true);
+  const x=await s();assert.equal(x.dCollection.actor,'D Collector RP');assert.equal(x.dCollections.length,1);
+  assert.equal(Date.parse(x.dCollection.dueAt)-Date.parse(x.dCollection.collectedAt),18000000);
+  assert.match(posted.at(-1).embeds[0].title,/D COLLECTED/);
+  assert.ok(x.events.some(e=>e.kind==='d_collection'));
+});
+test('Cron sends one due reminder and not an early or repeated one',async()=>{
+  const before=posted.length;
+  await worker.scheduled({cron:'* * * * *'},env,{waitUntil(){}});
+  assert.equal(posted.length,before);
+  db.prepare('UPDATE mo_d_collections SET due_at=? WHERE id=?').run(new Date(Date.now()-61000).toISOString(),id(18));
+  await worker.scheduled({cron:'* * * * *'},env,{waitUntil(){}});
+  assert.equal(posted.length,before+1);assert.match(posted.at(-1).embeds[0].title,/D COLLECTION DUE/);
+  assert.ok((await s()).dCollection.remindedAt);
+  await worker.scheduled({cron:'* * * * *'},env,{waitUntil(){}});
+  assert.equal(posted.length,before+1);
+});
+test('Collecting D again resets the countdown without stale reminder',async()=>{
+  const r=await call('/api/v2/d-collect',{id:id(19),actor:'Second Collector',notes:''});assert.equal(r.status,200);
+  const x=await s();assert.equal(x.dCollection.id,id(19));assert.equal(x.dCollections.length,2);assert.equal(x.dCollection.remindedAt,null);
+  const n=posted.length;await worker.scheduled({cron:'* * * * *'},env,{waitUntil(){}});
+  assert.equal(posted.length,n);
+});
