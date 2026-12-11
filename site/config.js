@@ -1,11 +1,11 @@
 /* Midnight Order roleplay configuration. Safe to publish; NEVER add Discord secrets here.
  * Change quantities/prices here for new forms. Cash, stock and reports live in Cloudflare D1.
- * Unknown Coke / Weed figures are intentionally left blank. No real banking API is used.
+ * Unknown prices default to $0. Weed and Coke output quantities are entered at reporting time. No real banking API is used.
  */
 window.MIDNIGHT_CONFIG = {
   workerUrl: "https://icy-rose-receipts.gamingnacho1-0d4.workers.dev",
   currency: "$",
-  mollyBuyPrice: 100, // Group pays $100 per pill at buy-in
+  mollyBuyPrice: 100, // RP member pays the group $100 per pill (Molly SALE)
   recipes: {
     meth: {
       title:"Meth", description:"5 ingredients • 12 bags per batch", yield:12, wage:100,
@@ -25,18 +25,18 @@ window.MIDNIGHT_CONFIG = {
       ]
     },
     coke: {
-      title:"Coke", description:"Powdered Milk + collected Brick • costs and yield to be confirmed",yield:null,wage:0,
+      title:"Coke", description:"Powdered Milk + collected Brick • $500 per Coke run",yield:null,wage:500,
       ingredients:[
-        {sku:"ing:powdered_milk",name:"Powdered Milk",qty:1,cost:null},
-        {sku:"ing:brick",name:"Brick (picked up)",qty:1,cost:null}
+        {sku:"ing:powdered_milk",name:"Powdered Milk",qty:1,cost:15},
+        {sku:"ing:brick",name:"Brick (picked up)",qty:1,cost:0}
       ]
     },
     molly: {
       title:"Molly", description:"Meth Bag + Pill Bottle + Coke • 10 pills per batch", yield:10,wage:100,
       ingredients:[
-        {sku:"product:meth",name:"Meth Bag",qty:1,cost:32.33}, // Approx $388 / 12 Meth bags, valuation only
+        {sku:"product:meth",name:"Meth Bag",qty:1,cost:0}, // Unknown transfer value defaults to $0
         {sku:"ing:pill_bottle",name:"Pill Bottle",qty:1,cost:8},
-        {sku:"product:coke",name:"Coke",qty:1,cost:null}
+        {sku:"product:coke",name:"Coke",qty:1,cost:0}
       ]
     }
   }
