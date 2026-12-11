@@ -36,8 +36,9 @@ jobs:
           set -euo pipefail
           cat .ledger-v2-transfer/part* | base64 -d > /tmp/midnight-ledger-v2.tar.xz
           echo 'bf0fffd6dbc1658cceddcb9b87ec6e8e42e07e9fd8668d26a7c31fae8125b9db  /tmp/midnight-ledger-v2.tar.xz' | sha256sum -c -
-          tar -tJf /tmp/midnight-ledger-v2.tar.xz | grep -qx 'site/app.js'
-          tar -tJf /tmp/midnight-ledger-v2.tar.xz | grep -qx 'worker/midnight-order-worker.mjs'
+          tar -tJf /tmp/midnight-ledger-v2.tar.xz > /tmp/midnight-ledger-files.txt
+          grep -qx 'site/app.js' /tmp/midnight-ledger-files.txt
+          grep -qx 'worker/midnight-order-worker.mjs' /tmp/midnight-ledger-files.txt
       - name: Install and test update
         shell: bash
         run: |
