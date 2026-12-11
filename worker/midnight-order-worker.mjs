@@ -244,13 +244,18 @@ async function mo2Commit(env,d,moves,embed,origin){
 async function mo2Production(env,body,origin){
   const p=mo2Product(body.product),batches=integer(body.batches,'Batches completed'),made=integer(body.made,'Items made');
   if(MO2_FIXED_YIELD[p])assert(made===batches*MO2_FIXED_YIELD[p],`Each ${MO2_PRODUCTS[p]} batch produces ${MO2_FIXED_YIELD[p]} items`);
-  const {items,total}=mo2Rows(body.ingredients,MO2_RECIPES[p]);
-  assert(items.length===MO2_RECIPES[p].length,'The complete recipe is required');
+  // Coke runs log finished Coke and pay $500; Powdered Milk and Brick remain separately tracked stock.
+  const cokeRun=p==='coke';
+  if(cokeRun)assert(Array.isArray(body.ingredients)&&body.ingredients.length===0,'Coke runs no longer use ingredient rows. Refresh the site.');
+  const {items,total}=cokeRun?{items:[],total:0}:mo2Rows(body.ingredients,MO2_RECIPES[p]);
+  if(!cokeRun)assert(items.length===MO2_RECIPES[p].length,'The complete recipe is required');
   const wage=p==='coke'?MO2_WAGES.coke:MO2_WAGES[p]*batches;
   const d={id:mo2NewId(body.id),kind:'production',actor:name(body.actor),product:p,batches,made,quantity:made,items,totalCents:total,amountCents:wage,bankDelta:0,status:wage?'pending':'na',notes:mo2Text(body.notes,400,'Notes'),batchLabel:mo2Text(body.batchLabel,65,'Batch label')};
   const moves=[...items.map(x=>({sku:x.sku,delta:-x.quantity})),{sku:'product:'+p,delta:made}];
-  const desc=`${mo2ItemLines(items)}\n\n**Batches:** ${batches} • **Made:** ${made}\n**Ingredient value:** ${mo2Money(total)} • **Cost/item:** ${mo2Money(Math.round(total/made))}\n**Work payment owed:** ${mo2Money(wage)} (not yet deducted from bank)`;
-  const embed=mo2Receipt(`${MO2_PRODUCTS[p].toUpperCase()} BATCH MADE`,d,`No bank deduction • wage ${wage?'pending':'N/A'}`,mo2StockDescription(moves),desc);
+  const desc=cokeRun
+    ? `**Coke run completed**\n**Coke collected:** ${made}\n**Crew payment owed:** ${mo2Money(wage)} (flat $500 per run)\nPowdered Milk and Brick stay in tracked inventory; this report does not consume them.`
+    : `${mo2ItemLines(items)}\n\n**Batches:** ${batches} • **Made:** ${made}\n**Ingredient value:** ${mo2Money(total)} • **Cost/item:** ${mo2Money(Math.round(total/made))}\n**Work payment owed:** ${mo2Money(wage)} (not yet deducted from bank)`;
+  const embed=mo2Receipt(cokeRun?'COKE RUN COMPLETED':`${MO2_PRODUCTS[p].toUpperCase()} BATCH MADE`,d,`No bank deduction • wage ${wage?'pending':'N/A'}`,mo2StockDescription(moves),desc);
   return mo2Commit(env,d,moves,embed,origin);
 }
 async function mo2Supplies(env,body,origin){
