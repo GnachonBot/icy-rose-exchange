@@ -1,20 +1,25 @@
-# Midnight Order — RP Operations Ledger
+# Midnight Order — GTA RP Operations Ledger
 
-Mobile-friendly GTA roleplay reporting dashboard using GitHub Pages + Cloudflare Worker + D1 SQLite + Discord webhook. No login. Everyone enters their RP name.
+A mobile-friendly GTA roleplay operations website powered by GitHub Pages, Cloudflare Worker, D1 SQLite and Discord webhook. No login; each person types their RP name.
 
-## Sections
+## Main sections
 
-Meth, Weed, Coke and Molly production; ingredient purchasing receipts; Molly buy-ins at $100/pill; stock withdrawals; inventory adjustments; payment confirmations; live joint bank ledger; report history.
+- **Meth / Weed / Coke / Molly production:** ingredient valuation, finished stock and crew payments owed. Coke runs are paid $500 per run report; Meth $100 per batch; Molly $100 per 10-pill batch.
+- **Ingredient receipts:** member purchases, reimbursement requests, and $0 defaults for unknown costs. Powdered Milk is $15; Brick is currently $0.
+- **Molly member sales:** $100 per pill paid **to the group**; selling reduces stock and credits the bank only when payment is confirmed.
+- **D collections:** one-tap collected report to Discord, next due time five hours later, and an automatic once-only Discord reminder via a Cloudflare Cron Trigger.
+- **Stock / Joint bank / Pay & Confirm / History:** shared D1 records with payment status and receipts.
 
 ## Setup
 
-Read [SETUP_GUIDE.md](SETUP_GUIDE.md). The **public** `site/config.js` contains only the Worker URL, recipes and prices, never the Discord webhook secret. The Cloudflare secret remains `DISCORD_WEBHOOK_URL`. D1 binding remains `DB`, `ALLOWED_ORIGIN=https://gnachonbot.github.io`.
+Read [SETUP_GUIDE.md](SETUP_GUIDE.md) for **all three Cloudflare requirements**: run additive D1 SQL (including `mo_d_collections`), deploy the latest Worker, and add the every-minute Cron Trigger `* * * * *` for the five-hour Discord reminder.
 
-Existing database records are retained. The V2 SQL adds `mo_events` and `mo_stock_moves`. The new bank starts from a manually recorded opening balance and counts new *settled* transactions only.
+The public `site/config.js` has only Worker URL and editable game costs; it must **never** hold the Discord webhook. Cloudflare keeps `DISCORD_WEBHOOK_URL` secret and the D1 `DB` binding. `ALLOWED_ORIGIN` remains `https://gnachonbot.github.io`.
 
-## Local tests
+Old Midnight Order history remains intact. Existing legacy Molly buy-in transactions are not retroactively changed. Only new member sales use the new income direction.
 
-- `node --test tests/ledger.test.mjs` (Node 22+)
-- `python tests/browser_smoke.py` (Playwright + Chromium)
+## Tests
 
-All amounts and transfers are **fictional in-game records**; no real or in-game banking API is connected.
+Run `node --test tests/ledger.test.mjs` with Node.js 22 or later.
+
+**RP-only accounting.** No in-game bank integration or identity verification; payment status is self-reported.
